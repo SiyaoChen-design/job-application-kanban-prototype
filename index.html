@@ -1,0 +1,2577 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>求职申请管理看板</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Noto Sans SC"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+          },
+          colors: {
+            canvas: '#fbfbfa',
+            line: '#ececea',
+            ink: { 500: '#6f6f6b', 700: '#3f3f3a', 900: '#1f1f1a' },
+            brand: { DEFAULT: '#2f6fed', soft: '#e8f0ff', dark: '#1d56d8' },
+          },
+          boxShadow: {
+            soft: '0 1px 0 rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.06)',
+            card: '0 1px 2px rgba(15,23,42,.05), 0 10px 28px rgba(15,23,42,.07)',
+            cardHover: '0 2px 6px rgba(15,23,42,.06), 0 16px 40px rgba(15,23,42,.09)',
+            rail: 'inset 1px 0 0 rgba(0,0,0,.06)',
+          },
+        },
+      },
+    };
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+</head>
+<body class="bg-canvas text-ink-900 antialiased min-h-screen">
+  <div id="root"></div>
+
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+    const { useState, useMemo, useCallback, useEffect, useRef } = React;
+
+    const COLUMNS = [
+      { id: 'pending', label: '待投递', hint: '意向池 · 材料未齐' },
+      { id: 'applied', label: '已投递', hint: '等筛选 / OA' },
+      { id: 'writtenTest', label: '笔试', hint: '测评 / 笔试' },
+      { id: 'interview', label: '面试中', hint: '多轮推进' },
+      { id: 'offer', label: 'Offer', hint: '决策与谈判' },
+      { id: 'rejected', label: '淘汰', hint: '复盘沉淀' },
+    ];
+
+    const STAGE_LABELS = Object.fromEntries(COLUMNS.map((c) => [c.id, c.label]));
+
+    const PROGRESS_STYLES = {
+      已投递: 'bg-amber-100 text-amber-900 ring-1 ring-amber-200/80',
+      发笔试: 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-200/70',
+      一面: 'bg-violet-100 text-violet-800 ring-1 ring-violet-200/70',
+      二面: 'bg-indigo-100 text-indigo-800 ring-1 ring-indigo-200/70',
+      HR面: 'bg-sky-100 text-sky-900 ring-1 ring-sky-200/70',
+      Offer: 'bg-lime-100 text-lime-900 ring-1 ring-lime-200/70',
+      简历挂: 'bg-pink-100 text-pink-800 ring-1 ring-pink-200/70',
+      面挂: 'bg-rose-100 text-rose-800 ring-1 ring-rose-200/70',
+      泡池: 'bg-slate-100 text-slate-600 ring-1 ring-slate-200/80',
+      未投递: 'bg-stone-50 text-stone-600 ring-1 ring-stone-200/80',
+    };
+
+    const CITY_STYLES = {
+      深圳: 'bg-blue-50 text-blue-700 ring-1 ring-blue-100',
+      上海: 'bg-cyan-50 text-cyan-800 ring-1 ring-cyan-100',
+      北京: 'bg-orange-50 text-orange-800 ring-1 ring-orange-100',
+      杭州: 'bg-teal-50 text-teal-800 ring-1 ring-teal-100',
+    };
+
+    const JOB_STYLES = {
+      产品: 'bg-purple-50 text-purple-800 ring-1 ring-purple-100/90',
+      运营: 'bg-stone-100 text-stone-800 ring-1 ring-stone-200/90',
+      销售: 'bg-amber-50 text-amber-900 ring-1 ring-amber-100/90',
+    };
+
+    function daysUntil(iso) {
+      if (!iso) return null;
+      const d = new Date(iso);
+      const t = new Date();
+      t.setHours(0, 0, 0, 0);
+      d.setHours(0, 0, 0, 0);
+      return Math.round((d - t) / 86400000);
+    }
+
+    function urgencyLabel(days) {
+      if (days === null) return 'none';
+      if (days < 0) return 'overdue';
+      if (days <= 3) return 'critical';
+      if (days <= 7) return 'soon';
+      return 'ok';
+    }
+
+    function computePriorityFromDeadline(iso) {
+      const d = daysUntil(iso);
+      if (d === null) return '中';
+      if (d < 0) return '高';
+      if (d <= 3) return '高';
+      if (d <= 14) return '中';
+      return '低';
+    }
+
+    function randomId(prefix) {
+      return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+
+    const TIMELINE_STATUS_OPTIONS = ['待定', '进行中', '已完成', '已取消'];
+    const TIMELINE_TEMPLATE_OPTIONS = ['一面', '二面', 'HR面', '发笔试', '笔试', '群面', 'OC', '投递完成', '自定义'];
+
+    function normalizeTimelineEntry(ev, idx) {
+      return {
+        id: ev.id || `tl-${idx}-${String(ev.date || '')}-${String(ev.text || '').slice(0, 12)}`,
+        date: ev.date || '',
+        text: ev.text || '',
+        status: TIMELINE_STATUS_OPTIONS.includes(ev.status) ? ev.status : '已完成',
+      };
+    }
+
+    function normalizeTimeline(list) {
+      return (Array.isArray(list) ? list : []).map((ev, i) => normalizeTimelineEntry(ev, i));
+    }
+
+    function normalizeReferral(r, idx) {
+      return {
+        id: r.id || `ref-${idx}-${String(r.name || 'x')}`,
+        name: r.name ?? '',
+        relation: r.relation ?? '',
+        code: r.code ?? '',
+        source: r.source ?? '',
+        date: r.date ?? '',
+        status: r.status ?? '',
+      };
+    }
+
+    function withProgressTimelineSync(prevApp, nextApp) {
+      const oldT = String(prevApp.progressTag || '').trim();
+      const newT = String(nextApp.progressTag || '').trim();
+      if (oldT === newT) return nextApp;
+      const ymd = new Date().toISOString().slice(0, 10);
+      const entry = {
+        id: randomId('tl-auto'),
+        date: ymd,
+        text: `进展更新：${oldT || '—'} → ${newT}`,
+        status: '已完成',
+      };
+      const base = normalizeTimeline(nextApp.timeline);
+      return { ...nextApp, timeline: [...base, entry] };
+    }
+
+    function normalizeJob(a) {
+      return {
+        ...a,
+        jobLink: a.jobLink ?? '',
+        openingDate: a.openingDate ?? '',
+        submittedAt: a.submittedAt ?? '',
+        resumeUsed: a.resumeUsed ?? '',
+        applyUrl: a.applyUrl ?? '',
+        followUps: Array.isArray(a.followUps) ? a.followUps : [],
+        timeline: normalizeTimeline(a.timeline),
+        referrals: (Array.isArray(a.referrals) ? a.referrals : []).map((r, i) => normalizeReferral(r, i)),
+      };
+    }
+
+    function stageFromProgressTag(tag) {
+      const t = String(tag || '').trim();
+      if (['未投递', '待投递'].includes(t)) return 'pending';
+      if (t === '已投递') return 'applied';
+      if (['发笔试', '笔试'].includes(t)) return 'writtenTest';
+      if (['一面', '二面', 'HR面', '面试中', '泡池'].includes(t)) return 'interview';
+      if (t === 'Offer') return 'offer';
+      if (['简历挂', '面挂', '淘汰'].includes(t)) return 'rejected';
+      return 'applied';
+    }
+
+    function funnelFromProgressTag(tag, stage) {
+      const t = String(tag || '').trim();
+      if (stage === 'pending') return 0;
+      if (stage === 'rejected') {
+        if (t === '简历挂') return 1;
+        if (t === '面挂') return 3;
+        return 1;
+      }
+      if (stage === 'applied') return 1;
+      if (stage === 'writtenTest') return 2;
+      if (stage === 'interview') return 3;
+      if (stage === 'offer') return 4;
+      return 1;
+    }
+
+    function applyProgressTagChange(app, newTag) {
+      const progressTag = String(newTag).trim();
+      const stage = stageFromProgressTag(progressTag);
+      const frNew = funnelFromProgressTag(progressTag, stage);
+      const funnelReached = Math.max(app.funnelReached ?? 0, frNew);
+      return { ...app, progressTag, stage, funnelReached };
+    }
+
+    function companyPillClass(company) {
+      const c = String(company || '');
+      if (c.includes('字节')) return 'bg-blue-50 text-blue-800 ring-1 ring-blue-100';
+      if (c.includes('腾讯')) return 'bg-cyan-50 text-cyan-900 ring-1 ring-cyan-100';
+      if (c.includes('美团')) return 'bg-yellow-50 text-yellow-900 ring-1 ring-yellow-100';
+      if (c.includes('阿里') || c.includes('淘天')) return 'bg-orange-50 text-orange-900 ring-1 ring-orange-100';
+      if (c.includes('滴滴')) return 'bg-emerald-50 text-emerald-900 ring-1 ring-emerald-100';
+      if (c.includes('华为')) return 'bg-red-50 text-red-800 ring-1 ring-red-100';
+      let h = 0;
+      for (let i = 0; i < c.length; i++) h = (h * 31 + c.charCodeAt(i)) >>> 0;
+      const palette = [
+        'bg-violet-50 text-violet-900 ring-1 ring-violet-100',
+        'bg-fuchsia-50 text-fuchsia-900 ring-1 ring-fuchsia-100',
+        'bg-sky-50 text-sky-900 ring-1 ring-sky-100',
+        'bg-lime-50 text-lime-900 ring-1 ring-lime-100',
+        'bg-amber-50 text-amber-900 ring-1 ring-amber-100',
+      ];
+      return palette[h % palette.length];
+    }
+
+    const INITIAL_APPS = [
+      {
+        id: 'j1',
+        company: '腾讯',
+        role: '微信支付 · 产品实习生',
+        city: '深圳',
+        jobType: '产品',
+        stage: 'interview',
+        deadline: '2026-04-22',
+        priority: '高',
+        progressTag: '二面',
+        funnelReached: 3,
+        offerMeta: null,
+        timeline: [
+          { date: '2026-03-18', text: '内推简历已入库' },
+          { date: '2026-04-02', text: '群面：支付业务case' },
+          { date: '2026-04-11', text: '业务一面：指标拆解' },
+        ],
+        debrief: '群面里我太抢话，二面要更结构化表达；准备2个「失败复盘」故事。',
+        hrFeedback: '面试官口头反馈：逻辑清晰，建议补充风控常识。',
+        referrals: [{ name: '李师兄', relation: '校友内推', code: 'TX2026INT', source: '朋友推荐', date: '2026-03-16', status: '已反馈 · 推进中' }],
+        notes: '微信支付群面挂过一次（暑期），本次换事业群重启。',
+        nextAction: '周五前把「二面」材料包发给导师过目。',
+      },
+      {
+        id: 'j2',
+        company: '字节跳动',
+        role: '抖音 · 商业产品实习生',
+        city: '北京',
+        jobType: '产品',
+        stage: 'writtenTest',
+        deadline: '2026-04-21',
+        priority: '高',
+        progressTag: '发笔试',
+        funnelReached: 2,
+        offerMeta: null,
+        timeline: [
+          { date: '2026-04-05', text: '官网投递完成' },
+          { date: '2026-04-15', text: '收到笔试邮件（行测+产品题）' },
+        ],
+        debrief: '',
+        hrFeedback: '',
+        referrals: [],
+        notes: '笔试题库刷到第3套即可，别陷入题海。',
+        nextAction: '今晚 20:00-22:00 限时模拟一套。',
+      },
+      {
+        id: 'j3',
+        company: '阿里巴巴',
+        role: '淘天集团 · 行业运营',
+        city: '杭州',
+        jobType: '运营',
+        stage: 'applied',
+        deadline: '2026-04-28',
+        priority: '中',
+        progressTag: '已投递',
+        funnelReached: 1,
+        offerMeta: null,
+        timeline: [{ date: '2026-04-17', text: '投递完成 · 等待筛选' }],
+        debrief: '',
+        hrFeedback: '',
+        referrals: [{ name: '实习僧活动', relation: '无内推', code: '', source: '公众号', date: '2026-04-17', status: '仅投递' }],
+        notes: 'JD偏行业运营，简历里要突出活动复盘数据。',
+        nextAction: '补一份「618复盘」一页纸随邮件跟进（可选）。',
+      },
+      {
+        id: 'j4',
+        company: '美团',
+        role: '核心本地商业 · 产品（战略方向）',
+        city: '上海',
+        jobType: '产品',
+        stage: 'interview',
+        deadline: '2026-04-24',
+        priority: '高',
+        progressTag: 'HR面',
+        funnelReached: 3,
+        offerMeta: null,
+        timeline: [
+          { date: '2026-03-30', text: '笔试通过' },
+          { date: '2026-04-08', text: '业务面 x2' },
+          { date: '2026-04-16', text: 'HR面邀约' },
+        ],
+        debrief: '业务面追问很细：供给策略 + AB实验口径，准备把实验设计讲透。',
+        hrFeedback: 'HR侧暂无书面反馈，口头说本周给结果。',
+        referrals: [{ name: '王姐', relation: '实习转正同事', date: '2026-03-28', status: '已内推 · 已面试' }],
+        notes: '如果谈薪，先问清绩效考核周期。',
+        nextAction: '准备「反向提问」3个：团队目标/晋升/培养。',
+      },
+      {
+        id: 'j5',
+        company: '拼多多',
+        role: '多多买菜 · 销售管培生',
+        city: '上海',
+        jobType: '销售',
+        stage: 'pending',
+        deadline: '2026-05-06',
+        priority: '低',
+        progressTag: '未投递',
+        funnelReached: 0,
+        offerMeta: null,
+        timeline: [],
+        debrief: '',
+        hrFeedback: '',
+        referrals: [],
+        notes: '销售方向备选，主战场还是互联网产品。',
+        nextAction: '把自我介绍改成「强结果导向」版本再投。',
+      },
+      {
+        id: 'j6',
+        company: '小红书',
+        role: '社区产品 · 实习生',
+        city: '上海',
+        jobType: '产品',
+        stage: 'offer',
+        deadline: '2026-04-26',
+        priority: '高',
+        progressTag: 'Offer',
+        funnelReached: 4,
+        offerMeta: { base: '8k/月 + 餐补', growth: '中高', direction: '社区/内容安全', city: '上海' },
+        timeline: [
+          { date: '2026-03-12', text: '投递' },
+          { date: '2026-03-29', text: '一面 · 社区策略' },
+          { date: '2026-04-09', text: '二面 · 负责人面' },
+          { date: '2026-04-14', text: 'OC（口头）' },
+        ],
+        debrief: '二面深挖：内容分发机制 + 负向治理，我举例了笔记分级策略。',
+        hrFeedback: '邮件说明：实习期3个月，优秀可转正推校招。',
+        referrals: [{ name: '陈同学', relation: 'PM社团', date: '2026-03-10', status: '内推已闭环' }],
+        notes: 'Offer 对比里重点看成长性与业务天花板。',
+        nextAction: '4/26 前书面回复是否接 offer。',
+      },
+      {
+        id: 'j7',
+        company: '某咨询公司',
+        role: 'Summer Analyst',
+        city: '北京',
+        jobType: '产品',
+        stage: 'rejected',
+        deadline: null,
+        priority: '低',
+        progressTag: '简历挂',
+        funnelReached: 1,
+        offerMeta: null,
+        timeline: [
+          { date: '2026-03-02', text: '投递' },
+          { date: '2026-03-20', text: '简历挂（无笔试）' },
+        ],
+        debrief: 'Case练得少，挂得早；当练简历关键词密度了。',
+        hrFeedback: '系统模板拒信，无具体原因。',
+        referrals: [],
+        notes: '简历挂：咨询赛道与产品主线不一致，后续少投。',
+        nextAction: '归档，不再跟进。',
+      },
+      {
+        id: 'j8',
+        company: '滴滴出行',
+        role: '国际化 · 产品实习生',
+        city: '深圳',
+        jobType: '产品',
+        stage: 'offer',
+        deadline: '2026-04-25',
+        priority: '高',
+        progressTag: 'Offer',
+        funnelReached: 4,
+        offerMeta: { base: '9k/月（含补贴）', growth: '高', direction: '国际化出行', city: '深圳' },
+        timeline: [
+          { date: '2026-03-25', text: '投递' },
+          { date: '2026-04-06', text: '一面 · 英文自我介绍' },
+          { date: '2026-04-13', text: '二面 · 场景题' },
+          { date: '2026-04-17', text: 'OC' },
+        ],
+        debrief: '英文题准备不足但业务题救场；二面场景题我画了用户旅程。',
+        hrFeedback: 'HC 紧张，建议尽快确认是否接。',
+        referrals: [{ name: '张老师', relation: '学院导师介绍', date: '2026-03-22', status: '强推' }],
+        notes: '深圳租房成本要算进总包感受。',
+        nextAction: '和家里同步城市选择；用 Offer 对比表拉齐维度。',
+      },
+    ];
+
+    function ymdOf(d) {
+      const t = new Date(d);
+      if (Number.isNaN(t.getTime())) return '';
+      return t.toISOString().slice(0, 10);
+    }
+
+    function todayYmd() {
+      return ymdOf(new Date());
+    }
+
+    function addDaysYmd(n) {
+      const t = new Date();
+      t.setDate(t.getDate() + n);
+      return ymdOf(t);
+    }
+
+    function appToForm(a) {
+      return {
+        company: a.company || '',
+        jobType: a.jobType || '产品',
+        roleName: a.role || '',
+        city: a.city || '',
+        link: a.jobLink || '',
+        openingDate: a.openingDate || '',
+        deadline: a.deadline || '',
+        submittedAt: a.submittedAt || '',
+        progress: a.progressTag || '已投递',
+        resumeUsed: a.resumeUsed || '',
+        applyUrl: a.applyUrl || '',
+        remark: a.notes || '',
+      };
+    }
+
+    function buildDeadlineCalendarEvents(apps) {
+      return apps
+        .filter((a) => a.deadline && a.stage !== 'rejected')
+        .map((a) => ({
+          id: `sys-deadline-${a.id}`,
+          source: 'deadline',
+          appId: a.id,
+          company: a.company,
+          date: a.deadline,
+          time: '',
+          kind: 'Offer截止',
+          title: `${a.company} · Offer / 流程截止`,
+          note: a.role,
+        }));
+    }
+
+    const INITIAL_MANUAL_EVENTS = [
+      { id: 'ce-1', source: 'manual', appId: 'j1', company: '腾讯', date: '2026-04-22', time: '10:30', kind: '二面', title: '二面（线上）', note: '材料包发给导师' },
+      { id: 'ce-2', source: 'manual', appId: 'j2', company: '字节跳动', date: '2026-04-21', time: '20:00', kind: '笔试', title: '笔试模拟', note: '限时整套' },
+      { id: 'ce-3', source: 'manual', appId: 'j4', company: '美团', date: '2026-04-24', time: '15:00', kind: 'HR面', title: 'HR面', note: '准备反向提问' },
+    ];
+
+    function eventKindColor(kind) {
+      const map = {
+        笔试: 'bg-emerald-500',
+        一面: 'bg-violet-500',
+        二面: 'bg-indigo-500',
+        HR面: 'bg-sky-500',
+        Offer截止: 'bg-lime-600',
+        跟进: 'bg-amber-500',
+      };
+      return map[kind] || 'bg-stone-400';
+    }
+
+    function TagPill({ children, className = '' }) {
+      return (
+        <span
+          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium transition-all duration-150 hover:brightness-[0.98] hover:shadow-sm active:scale-[0.98] ${className}`}
+        >
+          {children}
+        </span>
+      );
+    }
+
+    function IconBriefcase({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2" />
+          <rect x="3" y="7" width="18" height="13" rx="2" />
+          <path d="M8 7V6a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v1" />
+        </svg>
+      );
+    }
+    function IconTrophy({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="M8 21h8M12 17v4" />
+          <path d="M7 4h10v3a5 5 0 0 1-10 0V4z" />
+          <path d="M5 4H3a2 2 0 0 0 2 2M19 4h2a2 2 0 0 1-2 2" />
+        </svg>
+      );
+    }
+    function IconAlert({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="M12 9v4" />
+          <path d="M12 17h.01" />
+          <path d="M10.3 3.6 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.6a2 2 0 0 0-3.4 0z" />
+        </svg>
+      );
+    }
+    function IconCalendar({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <rect x="3" y="5" width="18" height="16" rx="2" />
+          <path d="M16 3v4M8 3v4M3 11h18" />
+        </svg>
+      );
+    }
+    function IconPlus({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+      );
+    }
+    function IconPulse({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+        </svg>
+      );
+    }
+    function IconSpark({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+          <path d="M12 2l1.2 4.2L17 8l-3.8 1.8L12 14l-1.2-4.2L7 8l3.8-1.8L12 2zm7 9l.7 2.4L22 14l-2.3 1.1L19 18l-1.7-2.5L15 14l2.3-1.1L19 11zm-14 0l.7 2.4L8 14l-2.3 1.1L5 18l-1.7-2.5L1 14l2.3-1.1L5 11z" />
+        </svg>
+      );
+    }
+    function IconClock({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v6l3 2" />
+        </svg>
+      );
+    }
+    function IconFlag({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden>
+          <path d="M5 3v18M5 5h9l-2 4 2 4H5" />
+        </svg>
+      );
+    }
+    function IconTrash({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M10 11v6M14 11v6" />
+        </svg>
+      );
+    }
+    function IconBell({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden>
+          <path d="M18 8a6 6 0 1 0-12 0c0 7-3 7-3 7h18s-3 0-3-7M13.73 21a2 2 0 0 1-3.46 0" />
+        </svg>
+      );
+    }
+    function IconCheckSquare({ className = 'w-4 h-4' }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden>
+          <path d="M9 11l3 3L22 4" />
+          <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+        </svg>
+      );
+    }
+
+    function ProgressTag({ label }) {
+      const cls = PROGRESS_STYLES[label] || 'bg-slate-100 text-slate-700 ring-1 ring-slate-200/80';
+      return <TagPill className={cls}>{label}</TagPill>;
+    }
+
+    function CityTag({ city }) {
+      const cls = CITY_STYLES[city] || 'bg-slate-100 text-slate-700 ring-1 ring-slate-200/80';
+      return <TagPill className={cls}>{city}</TagPill>;
+    }
+
+    function JobTypeTag({ type }) {
+      const cls = JOB_STYLES[type] || 'bg-slate-100 text-slate-700 ring-1 ring-slate-200/80';
+      return <TagPill className={cls}>{type}</TagPill>;
+    }
+
+    function PriorityStripe({ p }) {
+      const map = {
+        高: 'from-rose-500 to-orange-400',
+        中: 'from-amber-400 to-yellow-300',
+        低: 'from-slate-300 to-slate-200',
+      };
+      return <div className={`h-1 rounded-full bg-gradient-to-r ${map[p] || map.中}`} title={`优先级：${p}`} />;
+    }
+
+    function KanbanCard({ app, active, onSelect, onDragStart, draggable = true }) {
+      const du = daysUntil(app.deadline);
+      const urg = urgencyLabel(du);
+      const dateStr = app.deadline
+        ? new Date(app.deadline + 'T12:00:00').toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+        : '未设置';
+
+      return (
+        <div
+          draggable={draggable}
+          onDragStart={(e) => draggable && onDragStart(e, app.id)}
+          onClick={() => onSelect(app.id)}
+          className={`group relative rounded-2xl border bg-white p-3.5 shadow-card transition-all duration-200 select-none hover:shadow-cardHover hover:-translate-y-0.5 hover:border-stone-300/90 active:translate-y-0 active:shadow-card active:scale-[0.99] ${
+            draggable ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+          } ${
+            active
+              ? 'border-brand/50 ring-2 ring-brand/25 shadow-cardHover'
+              : 'border-line/90 hover:border-stone-300'
+          }`}
+        >
+          <PriorityStripe p={app.priority} />
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            <JobTypeTag type={app.jobType} />
+            <CityTag city={app.city} />
+          </div>
+          <p className="mt-2.5 text-[15px] font-semibold text-ink-900 leading-snug tracking-tight">{app.company}</p>
+          <p className="mt-1 text-xs text-ink-500 leading-relaxed line-clamp-2">{app.role}</p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            <ProgressTag label={app.progressTag} />
+            <span className="text-[11px] text-ink-500 tabular-nums">截止 {dateStr}</span>
+          </div>
+          {(urg === 'critical' || urg === 'overdue' || urg === 'soon') && (
+            <div
+              className={`mt-3 rounded-xl px-2.5 py-2 text-[11px] font-semibold leading-snug border ${
+                urg === 'overdue'
+                  ? 'bg-rose-50/90 text-rose-900 border-rose-200 ring-1 ring-rose-100/80'
+                  : urg === 'critical'
+                    ? 'bg-amber-50/95 text-amber-950 border-amber-200 ring-1 ring-amber-100/90'
+                    : 'bg-amber-50/70 text-amber-900 border-amber-100'
+              }`}
+            >
+              {urg === 'overdue' ? '已逾期：尽快补救或改期沟通' : urg === 'critical' ? '快截止：建议今天内推进关键动作' : '本周内截止：排进日历提醒'}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function FunnelBar({ counts }) {
+      const parts = [
+        { key: '投递', n: counts.applied, c: 'bg-stone-400' },
+        { key: '笔试+', n: counts.testPlus, c: 'bg-emerald-400' },
+        { key: '面试+', n: counts.intPlus, c: 'bg-violet-500' },
+        { key: 'Offer', n: counts.offers, c: 'bg-lime-500' },
+      ];
+      return (
+        <div className="rounded-2xl border border-line/90 bg-white p-4 shadow-card transition-shadow duration-200 hover:shadow-cardHover hover:border-stone-300/80">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-ink-900">求职漏斗</h3>
+              <p className="text-[11px] text-ink-500 mt-0.5">投递 → 笔试 → 面试 → Offer（累计口径）</p>
+            </div>
+          </div>
+          <div className="mt-4 grid grid-cols-4 gap-2 text-center">
+            {parts.map(({ key, n }) => (
+              <div
+                key={key}
+                className="rounded-xl bg-canvas border border-line/80 px-2 py-2 transition-all duration-150 hover:bg-white hover:border-stone-300 hover:shadow-sm"
+              >
+                <p className="text-[11px] text-ink-500">{key}</p>
+                <p className="text-xl font-bold text-ink-900 mt-0.5">{n}</p>
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-stone-100 ring-1 ring-line">
+            {parts.map((p) => (
+              <div key={p.key} className={`h-full ${p.c}`} style={{ flex: p.n }} title={`${p.key}: ${p.n}`} />
+            ))}
+          </div>
+          <p className="mt-2 text-[10px] text-ink-400">条带长度为相对占比（仅视觉辅助，非严格转化模型）</p>
+        </div>
+      );
+    }
+
+    function CompanyPill({ name }) {
+      return <span className={`inline-flex max-w-full truncate rounded-full px-2 py-0.5 text-[11px] font-semibold ${companyPillClass(name)}`}>{name}</span>;
+    }
+
+    function CopilotClickRow({ item, tone, onNavigate }) {
+      const tones = {
+        neutral: 'border-line/90 bg-white hover:bg-stone-50/90 hover:border-stone-300 hover:shadow-md active:scale-[0.99]',
+        amber: 'border-amber-100/90 bg-amber-50/85 hover:bg-amber-50 hover:border-amber-200 hover:shadow-md active:scale-[0.99]',
+        brand: 'border-brand/20 bg-brand-soft/70 hover:bg-brand-soft hover:border-brand/30 hover:shadow-md active:scale-[0.99]',
+        rose: 'border-rose-100 bg-rose-50/90 hover:bg-rose-50 hover:border-rose-200 hover:shadow-md active:scale-[0.99]',
+      };
+      const Icon =
+        tone === 'amber' ? IconClock : tone === 'brand' ? IconFlag : tone === 'rose' ? IconAlert : IconSpark;
+      const iconTone = tone === 'rose' ? 'text-rose-500' : tone === 'amber' ? 'text-amber-600' : tone === 'brand' ? 'text-brand' : 'text-ink-400';
+      return (
+        <button
+          type="button"
+          disabled={!item.appId}
+          onClick={() => item.appId && onNavigate(item.appId)}
+          className={`w-full text-left rounded-xl border px-3 py-2.5 text-xs leading-relaxed shadow-sm transition-all duration-200 ${tones[tone]} ${
+            item.appId ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <span className={`mt-0.5 shrink-0 ${iconTone}`}>
+              <Icon className="w-4 h-4" />
+            </span>
+            <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
+              <CompanyPill name={item.company} />
+              <span className="text-ink-800">{item.text}</span>
+            </div>
+          </div>
+        </button>
+      );
+    }
+
+    function CopilotPanel({ insights, onOpenCompare, onNavigateJob }) {
+      return (
+        <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-none border-0 bg-gradient-to-b from-white to-canvas lg:rounded-2xl lg:border lg:border-line/90 lg:shadow-card">
+          <div className="shrink-0 border-b border-line/80 bg-white/95 px-4 py-3 backdrop-blur-[2px]">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand text-xs font-bold shadow-sm ring-1 ring-brand/10">
+                  AI
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-ink-900">求职 Copilot</p>
+                  <p className="text-[11px] text-ink-500">可点击建议 · 直达岗位详情</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenCompare}
+                className="shrink-0 rounded-lg border border-line bg-white px-2.5 py-1.5 text-[11px] font-medium text-ink-700 shadow-sm transition-all duration-150 hover:bg-stone-50 hover:border-stone-300 hover:shadow active:scale-[0.98]"
+              >
+                Offer 对比
+              </button>
+            </div>
+          </div>
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3">
+            <section>
+              <p className="text-[11px] font-semibold text-ink-500 uppercase tracking-wide">今天该跟进</p>
+              <ul className="mt-2 space-y-2">
+                {insights.followToday.map((item, i) => (
+                  <li key={i}>
+                    <CopilotClickRow item={item} tone="neutral" onNavigate={onNavigateJob} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+            <section>
+              <p className="text-[11px] font-semibold text-ink-500 uppercase tracking-wide">快截止岗位</p>
+              <ul className="mt-2 space-y-2">
+                {insights.deadlineSoon.length === 0 && <li className="text-xs text-ink-500">暂无 7 日内截止项</li>}
+                {insights.deadlineSoon.map((item, i) => (
+                  <li key={i}>
+                    <CopilotClickRow item={item} tone="amber" onNavigate={onNavigateJob} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+            <section>
+              <p className="text-[11px] font-semibold text-ink-500 uppercase tracking-wide">优先级最高</p>
+              <ul className="mt-2 space-y-2">
+                {insights.topPriority.map((item, i) => (
+                  <li key={i}>
+                    <CopilotClickRow item={item} tone="brand" onNavigate={onNavigateJob} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+            <section>
+              <p className="text-[11px] font-semibold text-ink-500 uppercase tracking-wide">风险提醒</p>
+              <ul className="mt-2 space-y-2">
+                {insights.risks.length === 0 && <li className="text-xs text-ink-500">当前风险项较少，保持节奏</li>}
+                {insights.risks.map((item, i) => (
+                  <li key={i}>
+                    <CopilotClickRow item={item} tone="rose" onNavigate={onNavigateJob} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </div>
+        </div>
+      );
+    }
+
+    const ADD_JOB_PROGRESS_OPTIONS = ['未投递', '已投递', '发笔试', '一面', '二面', 'HR面', '泡池', 'Offer', '简历挂', '面挂'];
+
+    const REFERRAL_SOURCE_OPTIONS = ['牛客', '朋友推荐', '微信群', '公众号', 'LinkedIn', '官网', '其他'];
+
+    function fmtDate(iso) {
+      if (!iso) return '—';
+      try {
+        return new Date(iso + 'T12:00:00').toLocaleDateString('zh-CN');
+      } catch {
+        return iso;
+      }
+    }
+
+    function JobDetailDrawer({ app, open, onClose, onChange, onEdit, onDelete, onAddReminder, jobReminders, onDeleteReminder }) {
+      const [fuText, setFuText] = useState('');
+      const [fuDate, setFuDate] = useState(() => new Date().toISOString().slice(0, 10));
+      const [rCat, setRCat] = useState('笔试提醒');
+      const [rInterviewRound, setRInterviewRound] = useState('一面');
+      const [rWhen, setRWhen] = useState('');
+      const [rNote, setRNote] = useState('');
+      useEffect(() => {
+        setFuText('');
+        setFuDate(new Date().toISOString().slice(0, 10));
+        setRCat('笔试提醒');
+        setRInterviewRound('一面');
+        setRWhen('');
+        setRNote('');
+      }, [app?.id]);
+      if (!open || !app) return null;
+
+      const orderedTimeline = useMemo(() => {
+        const arr = [...(app.timeline || [])];
+        arr.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || String(a.id).localeCompare(String(b.id)));
+        return arr;
+      }, [app.timeline]);
+
+      const patchTimelineNode = (id, patch) => {
+        onChange(app.id, (a) => ({
+          ...a,
+          timeline: (a.timeline || []).map((t) => (t.id === id ? { ...t, ...patch, id: t.id } : t)),
+        }));
+      };
+
+      const removeTimelineNode = (id) => {
+        onChange(app.id, (a) => ({ ...a, timeline: (a.timeline || []).filter((t) => t.id !== id) }));
+      };
+
+      const addTimelineNode = () => {
+        onChange(app.id, (a) => ({
+          ...a,
+          timeline: [
+            ...(a.timeline || []),
+            { id: randomId('tl'), date: new Date().toISOString().slice(0, 10), text: '一面', status: '待定' },
+          ],
+        }));
+      };
+
+      const patchReferralRow = (idx, patch) => {
+        onChange(app.id, (a) => {
+          const refs = [...(a.referrals || [])];
+          if (!refs[idx]) return a;
+          refs[idx] = { ...refs[idx], ...patch };
+          return { ...a, referrals: refs };
+        });
+      };
+
+      const addReferralRow = () => {
+        onChange(app.id, (a) => ({
+          ...a,
+          referrals: [
+            ...(a.referrals || []),
+            {
+              id: randomId('ref'),
+              name: '',
+              relation: '',
+              code: '',
+              source: '',
+              date: new Date().toISOString().slice(0, 10),
+              status: '',
+            },
+          ],
+        }));
+      };
+
+      const removeReferralRow = (idx) => {
+        onChange(app.id, (a) => ({
+          ...a,
+          referrals: (a.referrals || []).filter((_, i) => i !== idx),
+        }));
+      };
+
+      const addFollowUp = () => {
+        const t = fuText.trim();
+        if (!t) return;
+        onChange(app.id, (a) => ({
+          ...a,
+          followUps: [{ date: fuDate, text: t }, ...(a.followUps || [])],
+        }));
+        setFuText('');
+      };
+
+      const saveReminder = () => {
+        if (!rWhen) {
+          window.alert('请选择提醒时间');
+          return;
+        }
+        const dt = new Date(rWhen);
+        if (Number.isNaN(dt.getTime())) {
+          window.alert('时间格式不正确');
+          return;
+        }
+        const date = ymdOf(dt);
+        const hh = String(dt.getHours()).padStart(2, '0');
+        const mm = String(dt.getMinutes()).padStart(2, '0');
+        const time = `${hh}:${mm}`;
+        let kind = '跟进';
+        let title = '跟进提醒';
+        if (rCat === '笔试提醒') {
+          kind = '笔试';
+          title = '笔试提醒';
+        } else if (rCat === '跟进提醒') {
+          kind = '跟进';
+          title = '跟进提醒';
+        } else {
+          kind = rInterviewRound;
+          title = `面试 · ${rInterviewRound}`;
+        }
+        onAddReminder({
+          appId: app.id,
+          company: app.company,
+          date,
+          time,
+          kind,
+          title,
+          note: rNote.trim(),
+        });
+        setRWhen('');
+        setRNote('');
+      };
+
+      return (
+        <div className="fixed inset-0 z-[55] flex justify-end">
+          <button type="button" className="absolute inset-0 bg-ink-900/35 backdrop-blur-[1px]" aria-label="关闭" onClick={onClose} />
+          <aside
+            className="relative z-[56] flex h-full w-full max-w-lg flex-col border-l border-line bg-white shadow-2xl animate-[jd_.18s_ease-out]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <style>{`@keyframes jd { from { transform: translateX(10px); opacity:.75 } to { transform: translateX(0); opacity:1 } }`}</style>
+            <header className="shrink-0 border-b border-line px-4 py-3 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CompanyPill name={app.company} />
+                  <JobTypeTag type={app.jobType} />
+                  <CityTag city={app.city} />
+                  <ProgressTag label={app.progressTag} />
+                </div>
+                <p className="mt-2 text-base font-semibold text-ink-900 leading-snug">{app.role}</p>
+                <p className="mt-1 text-[11px] text-ink-500">当前阶段：{STAGE_LABELS[app.stage]} · 优先级 {app.priority}</p>
+              </div>
+              <button type="button" onClick={onClose} className="shrink-0 rounded-lg px-2 py-1 text-xl leading-none text-ink-500 hover:bg-stone-100">
+                ×
+              </button>
+            </header>
+            <div className="shrink-0 border-b border-line px-4 py-2 flex flex-wrap gap-2 bg-canvas/60">
+              <button type="button" onClick={() => onEdit(app)} className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink-900 hover:bg-stone-50">
+                编辑岗位
+              </button>
+              <button
+                type="button"
+                onClick={() => onDelete(app.id)}
+                className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+              >
+                删除岗位
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-5">
+              <section className="rounded-2xl border border-line bg-canvas p-3">
+                <h4 className="text-[11px] font-semibold text-ink-500">岗位完整信息</h4>
+                <dl className="mt-2 space-y-2 text-xs">
+                  {[
+                    ['企业', app.company],
+                    ['岗位类型', app.jobType],
+                    ['岗位名称', app.role],
+                    ['城市', app.city],
+                    ['岗位链接', app.jobLink],
+                    ['开放日期', fmtDate(app.openingDate)],
+                    ['截止日期', fmtDate(app.deadline)],
+                    ['投递日期', fmtDate(app.submittedAt)],
+                    ['所用简历', app.resumeUsed],
+                    ['投递链接', app.applyUrl],
+                  ].map(([k, v]) => (
+                    <div key={k} className="flex gap-2 border-b border-line/70 pb-2 last:border-0 last:pb-0">
+                      <dt className="w-20 shrink-0 text-ink-500">{k}</dt>
+                      <dd className="min-w-0 flex-1 text-ink-900 break-words">
+                        {k.includes('链接') && v ? (
+                          <a href={String(v)} target="_blank" rel="noreferrer" className="text-brand underline underline-offset-2">
+                            {String(v)}
+                          </a>
+                        ) : (
+                          v || '—'
+                        )}
+                      </dd>
+                    </div>
+                  ))}
+                  <div className="flex gap-2 border-b border-line/70 pb-2">
+                    <dt className="w-20 shrink-0 text-ink-500 pt-2">进展</dt>
+                    <dd className="min-w-0 flex-1">
+                      <select
+                        className="mt-1 w-full rounded-lg border border-line bg-white px-2 py-2 text-xs font-semibold text-ink-900 outline-none focus:ring-2 focus:ring-brand/25"
+                        value={app.progressTag}
+                        onChange={(e) => onChange(app.id, (a) => applyProgressTagChange(a, e.target.value))}
+                      >
+                        {ADD_JOB_PROGRESS_OPTIONS.map((p) => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="mt-1 text-[10px] text-ink-400">变更后会自动写入 Timeline「进展更新」记录</p>
+                    </dd>
+                  </div>
+                </dl>
+              </section>
+              <section className="rounded-2xl border border-line bg-white p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-[11px] font-semibold text-ink-500">添加提醒（同步面试日历）</h4>
+                  <span className="text-[10px] text-ink-400">已创建可删除</span>
+                </div>
+                {(jobReminders || []).length > 0 && (
+                  <ul className="mt-2 space-y-1.5">
+                    {(jobReminders || []).map((ev) => (
+                      <li
+                        key={ev.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-line/80 bg-canvas px-2 py-1.5 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-medium text-ink-800 truncate">
+                            {ev.date} {ev.time ? `· ${ev.time}` : ''} · {ev.title || ev.kind}
+                          </p>
+                          {ev.note ? <p className="text-ink-500 truncate">{ev.note}</p> : null}
+                        </div>
+                        <button
+                          type="button"
+                          title="删除提醒"
+                          onClick={() => onDeleteReminder(ev.id)}
+                          className="shrink-0 rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 transition-colors"
+                        >
+                          <IconTrash className="w-4 h-4" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="mt-2 grid grid-cols-1 gap-2">
+                  <label className="text-xs text-ink-600">
+                    类型
+                    <select className="mt-1 w-full rounded-lg border border-line px-2 py-2 text-sm" value={rCat} onChange={(e) => setRCat(e.target.value)}>
+                      <option value="笔试提醒">笔试提醒</option>
+                      <option value="面试时间">面试时间</option>
+                      <option value="跟进提醒">跟进提醒</option>
+                    </select>
+                  </label>
+                  {rCat === '面试时间' && (
+                    <label className="text-xs text-ink-600">
+                      面试轮次
+                      <select className="mt-1 w-full rounded-lg border border-line px-2 py-2 text-sm" value={rInterviewRound} onChange={(e) => setRInterviewRound(e.target.value)}>
+                        <option value="一面">一面</option>
+                        <option value="二面">二面</option>
+                        <option value="HR面">HR面</option>
+                      </select>
+                    </label>
+                  )}
+                  <label className="text-xs text-ink-600">
+                    时间
+                    <input type="datetime-local" className="mt-1 w-full rounded-lg border border-line px-2 py-2 text-sm" value={rWhen} onChange={(e) => setRWhen(e.target.value)} />
+                  </label>
+                  <label className="text-xs text-ink-600">
+                    备注（可选）
+                    <input className="mt-1 w-full rounded-lg border border-line px-2 py-2 text-sm" value={rNote} onChange={(e) => setRNote(e.target.value)} placeholder="例如：带作品集 / 提前 10 分钟入会" />
+                  </label>
+                  <button type="button" onClick={saveReminder} className="rounded-lg bg-ink-900 px-3 py-2 text-xs font-semibold text-white hover:bg-black/90">
+                    保存提醒
+                  </button>
+                </div>
+              </section>
+              <section className="rounded-2xl border border-line bg-white p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-[11px] font-semibold text-ink-500">面试 Timeline</h4>
+                  <button
+                    type="button"
+                    onClick={addTimelineNode}
+                    className="inline-flex items-center gap-1 rounded-lg border border-line bg-canvas px-2 py-1 text-[10px] font-semibold text-ink-700 hover:bg-stone-100 transition-colors"
+                  >
+                    <IconPlus className="w-3.5 h-3.5" />
+                    新增节点
+                  </button>
+                </div>
+                <div className="mt-2 space-y-3">
+                  {orderedTimeline.length === 0 && <p className="text-xs text-ink-500">暂无节点 · 点击「新增节点」或变更「进展」自动生成</p>}
+                  {orderedTimeline.map((ev) => (
+                    <div key={ev.id} className="relative rounded-xl border border-line/90 bg-canvas p-2.5 pl-3 shadow-sm">
+                      <span className="absolute left-0 top-3 bottom-3 w-0.5 rounded-full bg-brand/70" />
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <label className="text-[10px] text-ink-500">
+                          日期
+                          <input
+                            type="date"
+                            className="mt-0.5 w-full rounded-lg border border-line bg-white px-2 py-1.5 text-xs"
+                            value={ev.date || ''}
+                            onChange={(e) => patchTimelineNode(ev.id, { date: e.target.value })}
+                          />
+                        </label>
+                        <label className="text-[10px] text-ink-500">
+                          节点状态
+                          <select
+                            className="mt-0.5 w-full rounded-lg border border-line bg-white px-2 py-1.5 text-xs"
+                            value={TIMELINE_STATUS_OPTIONS.includes(ev.status) ? ev.status : '已完成'}
+                            onChange={(e) => patchTimelineNode(ev.id, { status: e.target.value })}
+                          >
+                            {TIMELINE_STATUS_OPTIONS.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="text-[10px] text-ink-500 sm:col-span-2">
+                          快捷模板
+                          <select
+                            className="mt-0.5 w-full rounded-lg border border-line bg-white px-2 py-1.5 text-xs"
+                            value={TIMELINE_TEMPLATE_OPTIONS.includes(ev.text) ? ev.text : '自定义'}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              patchTimelineNode(ev.id, { text: v === '自定义' ? ev.text : v });
+                            }}
+                          >
+                            {TIMELINE_TEMPLATE_OPTIONS.map((t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="text-[10px] text-ink-500 sm:col-span-2">
+                          节点说明
+                          <input
+                            className="mt-0.5 w-full rounded-lg border border-line bg-white px-2 py-1.5 text-xs"
+                            value={ev.text || ''}
+                            onChange={(e) => patchTimelineNode(ev.id, { text: e.target.value })}
+                            placeholder="例如：一面 · 业务深挖"
+                          />
+                        </label>
+                      </div>
+                      <div className="mt-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => removeTimelineNode(ev.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-medium text-rose-800 hover:bg-rose-100"
+                        >
+                          <IconTrash className="w-3.5 h-3.5" />
+                          删除节点
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+              <section>
+                <h4 className="text-[11px] font-semibold text-ink-500">面试复盘</h4>
+                <textarea
+                  className="mt-2 w-full rounded-xl border border-line bg-white text-xs p-3 outline-none focus:ring-2 focus:ring-brand/25 min-h-[80px]"
+                  placeholder="题目 / 自己答法 / 更好的答法"
+                  value={app.debrief}
+                  onChange={(e) => onChange(app.id, (a) => ({ ...a, debrief: e.target.value }))}
+                />
+              </section>
+              <section>
+                <h4 className="text-[11px] font-semibold text-ink-500">HR 反馈</h4>
+                <textarea
+                  className="mt-2 w-full rounded-xl border border-line bg-white text-xs p-3 outline-none focus:ring-2 focus:ring-brand/25 min-h-[72px]"
+                  placeholder="口头/邮件要点"
+                  value={app.hrFeedback}
+                  onChange={(e) => onChange(app.id, (a) => ({ ...a, hrFeedback: e.target.value }))}
+                />
+              </section>
+              <section>
+                <h4 className="text-[11px] font-semibold text-ink-500">备注</h4>
+                <textarea
+                  className="mt-2 w-full rounded-xl border border-line bg-white text-xs p-3 outline-none focus:ring-2 focus:ring-brand/25 min-h-[88px]"
+                  value={app.notes}
+                  onChange={(e) => onChange(app.id, (a) => ({ ...a, notes: e.target.value }))}
+                />
+              </section>
+              <section>
+                <h4 className="text-[11px] font-semibold text-ink-500">跟进记录</h4>
+                <div className="mt-2 space-y-2">
+                  {(!app.followUps || app.followUps.length === 0) && <p className="text-xs text-ink-500">暂无跟进记录</p>}
+                  {(app.followUps || []).map((fu, idx) => (
+                    <div key={idx} className="rounded-xl border border-line bg-canvas px-3 py-2 text-xs">
+                      <p className="text-[11px] text-ink-500">{fmtDate(fu.date)}</p>
+                      <p className="mt-1 text-ink-900 leading-relaxed">{fu.text}</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[120px_1fr_auto] sm:items-end">
+                  <div>
+                    <label className="text-[10px] text-ink-500">日期</label>
+                    <input type="date" className="mt-1 w-full rounded-lg border border-line px-2 py-2 text-xs" value={fuDate} onChange={(e) => setFuDate(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-ink-500">记录</label>
+                    <input
+                      className="mt-1 w-full rounded-lg border border-line px-2 py-2 text-xs"
+                      placeholder="例如：邮件催进度 / 约 mentor mock"
+                      value={fuText}
+                      onChange={(e) => setFuText(e.target.value)}
+                    />
+                  </div>
+                  <button type="button" onClick={addFollowUp} className="rounded-lg bg-ink-900 px-3 py-2 text-xs font-medium text-white hover:bg-black/90">
+                    添加
+                  </button>
+                </div>
+              </section>
+              <section className="rounded-2xl border border-line bg-white p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-[11px] font-semibold text-ink-500">内推记录</h4>
+                  <button
+                    type="button"
+                    onClick={addReferralRow}
+                    className="inline-flex items-center gap-1 rounded-lg border border-line bg-canvas px-2 py-1 text-[10px] font-semibold text-ink-700 hover:bg-stone-100"
+                  >
+                    <IconPlus className="w-3.5 h-3.5" />
+                    添加
+                  </button>
+                </div>
+                <datalist id={`ref-src-${app.id}`}>
+                  {REFERRAL_SOURCE_OPTIONS.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+                <div className="mt-2 space-y-3">
+                  {(!app.referrals || app.referrals.length === 0) && <p className="text-xs text-ink-500">暂无 · 可添加多条</p>}
+                  {(app.referrals || []).map((r, idx) => (
+                    <div key={r.id || idx} className="rounded-xl border border-line bg-canvas p-2.5 space-y-2 text-xs">
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="text-[10px] text-ink-500 col-span-2 sm:col-span-1">
+                          对接人 / 备注名
+                          <input
+                            className="mt-0.5 w-full rounded-lg border border-line bg-white px-2 py-1.5"
+                            value={r.name || ''}
+                            onChange={(e) => patchReferralRow(idx, { name: e.target.value })}
+                            placeholder="姓名或称呼"
+                          />
+                        </label>
+                        <label className="text-[10px] text-ink-500 col-span-2 sm:col-span-1">
+                          关系
+                          <input
+                            className="mt-0.5 w-full rounded-lg border border-line bg-white px-2 py-1.5"
+                            value={r.relation || ''}
+                            onChange={(e) => patchReferralRow(idx, { relation: e.target.value })}
+                            placeholder="校友 / 同事…"
+                          />
+                        </label>
+                        <label className="text-[10px] text-ink-500">
+                          内推码
+                          <input
+                            className="mt-0.5 w-full rounded-lg border border-line bg-white px-2 py-1.5 font-mono text-[11px]"
+                            value={r.code || ''}
+                            onChange={(e) => patchReferralRow(idx, { code: e.target.value })}
+                            placeholder="选填"
+                          />
+                        </label>
+                        <label className="text-[10px] text-ink-500">
+                          内推来源
+                          <input
+                            className="mt-0.5 w-full rounded-lg border border-line bg-white px-2 py-1.5"
+                            list={`ref-src-${app.id}`}
+                            value={r.source || ''}
+                            onChange={(e) => patchReferralRow(idx, { source: e.target.value })}
+                            placeholder="牛客 / 微信群…"
+                          />
+                        </label>
+                        <label className="text-[10px] text-ink-500">
+                          日期
+                          <input
+                            type="date"
+                            className="mt-0.5 w-full rounded-lg border border-line bg-white px-2 py-1.5"
+                            value={r.date || ''}
+                            onChange={(e) => patchReferralRow(idx, { date: e.target.value })}
+                          />
+                        </label>
+                        <label className="text-[10px] text-ink-500">
+                          状态
+                          <input
+                            className="mt-0.5 w-full rounded-lg border border-line bg-white px-2 py-1.5"
+                            value={r.status || ''}
+                            onChange={(e) => patchReferralRow(idx, { status: e.target.value })}
+                            placeholder="推进中 / 已反馈…"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => removeReferralRow(idx)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2 py-1 text-[10px] text-rose-700 hover:bg-rose-50"
+                        >
+                          <IconTrash className="w-3.5 h-3.5" />
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+              <section>
+                <h4 className="text-[11px] font-semibold text-ink-500">下一步</h4>
+                <textarea
+                  className="mt-2 w-full rounded-xl border border-line bg-white text-xs p-3 outline-none focus:ring-2 focus:ring-brand/25 min-h-[56px]"
+                  value={app.nextAction}
+                  onChange={(e) => onChange(app.id, (a) => ({ ...a, nextAction: e.target.value }))}
+                />
+              </section>
+            </div>
+          </aside>
+        </div>
+      );
+    }
+
+    const JOB_TYPE_AUTOCOMPLETE_LIST = Array.from(
+      new Set([
+        '产品',
+        '运营',
+        '销售',
+        '产品经理',
+        'AI产品经理',
+        '策略产品经理',
+        '技术产品经理',
+        '数据产品经理',
+        '平台产品经理',
+        '商业化产品经理',
+        '产品运营',
+        '产品设计',
+        '产品实习生',
+        '销售运营',
+        '销售策略',
+        '大客户销售',
+        '渠道销售',
+        '商务拓展',
+        '用户运营',
+        '内容运营',
+        '活动运营',
+        '商家运营',
+        '社群运营',
+        '新媒体运营',
+        '市场营销',
+        '品牌',
+        '公关',
+        'HR',
+        '战略',
+        '投资',
+        '财务',
+      ]),
+    );
+
+    function rankJobTypeOptions(query) {
+      const q = String(query || '').trim();
+      if (!q) return JOB_TYPE_AUTOCOMPLETE_LIST.slice(0, 12);
+      const hit = JOB_TYPE_AUTOCOMPLETE_LIST.filter((x) => x.includes(q));
+      const starts = hit.filter((x) => x.startsWith(q));
+      const rest = hit.filter((x) => !x.startsWith(q));
+      return [...starts, ...rest].slice(0, 20);
+    }
+
+    function JobTypeAutocomplete({ value, onChange }) {
+      const [open, setOpen] = useState(false);
+      const [q, setQ] = useState(value || '');
+      const blurT = useRef(null);
+      useEffect(() => {
+        setQ(value || '');
+      }, [value]);
+      const opts = useMemo(() => rankJobTypeOptions(q), [q]);
+      const pick = (v) => {
+        onChange(v);
+        setQ(v);
+        setOpen(false);
+      };
+      return (
+        <div className="relative mt-1">
+          <input
+            className="w-full rounded-xl border border-line px-3 py-2 text-sm outline-none transition-all duration-150 focus:ring-2 focus:ring-brand/25 focus:border-brand/35 hover:border-stone-300"
+            value={q}
+            onChange={(e) => {
+              const v = e.target.value;
+              setQ(v);
+              onChange(v);
+              setOpen(true);
+            }}
+            onFocus={() => {
+              clearTimeout(blurT.current);
+              setOpen(true);
+            }}
+            onBlur={() => {
+              blurT.current = setTimeout(() => setOpen(false), 160);
+            }}
+            placeholder="输入关键词，如：产 / 销 / 运营"
+            autoComplete="off"
+          />
+          {open && opts.length > 0 && (
+            <ul className="absolute z-30 mt-1 max-h-52 w-full overflow-auto rounded-xl border border-line/90 bg-white py-1 text-sm shadow-cardHover ring-1 ring-black/[0.05]">
+              {opts.map((o) => (
+                <li key={o}>
+                  <button
+                    type="button"
+                    className="w-full px-3 py-2 text-left text-ink-800 hover:bg-stone-50 active:bg-stone-100 transition-colors"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => pick(o)}
+                  >
+                    {o}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      );
+    }
+
+    const EMPTY_ADD_FORM = {
+      company: '',
+      jobType: '产品',
+      roleName: '',
+      city: '北京',
+      link: '',
+      openingDate: '',
+      deadline: '',
+      submittedAt: '',
+      progress: '已投递',
+      resumeUsed: '',
+      applyUrl: '',
+      remark: '',
+    };
+
+    function JobFormModal({ open, mode, resetKey, defaultValues, onClose, onSubmit }) {
+      const [form, setForm] = useState(() => ({ ...EMPTY_ADD_FORM }));
+      useEffect(() => {
+        if (!open) return;
+        setForm({ ...EMPTY_ADD_FORM, ...(defaultValues || {}) });
+      }, [open, resetKey]);
+      if (!open) return null;
+      const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        if (!form.company.trim() || !form.roleName.trim()) {
+          window.alert('请至少填写企业与岗位名称');
+          return;
+        }
+        onSubmit(form, mode);
+        onClose();
+      };
+      return (
+        <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <button type="button" className="absolute inset-0 bg-ink-900/40" aria-label="关闭" onClick={onClose} />
+          <div className="relative w-full sm:max-w-xl max-h-[92vh] overflow-hidden rounded-t-2xl sm:rounded-2xl border border-line bg-white shadow-soft flex flex-col">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-line">
+              <div>
+                <p className="text-sm font-semibold text-ink-900">{mode === 'edit' ? '编辑岗位' : '新增岗位'}</p>
+                <p className="text-[11px] text-ink-500 mt-0.5">{mode === 'edit' ? '保存后会同步看板 / Dashboard / 日历' : '保存后会出现在对应看板列'}</p>
+              </div>
+              <button type="button" onClick={onClose} className="rounded-lg p-2 text-ink-500 hover:bg-stone-100 text-xl leading-none">×</button>
+            </div>
+            <form onSubmit={handleSubmit} className="overflow-y-auto px-4 py-3 space-y-3">
+              <label className="block text-xs">
+                <span className="text-ink-500">企业</span>
+                <input
+                  type="text"
+                  placeholder="例如：华为"
+                  className="mt-1 w-full rounded-xl border border-line px-3 py-2 text-sm outline-none transition-all duration-150 focus:ring-2 focus:ring-brand/25 hover:border-stone-300"
+                  value={form.company}
+                  onChange={(e) => set('company', e.target.value)}
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-ink-500">岗位类型</span>
+                <JobTypeAutocomplete value={form.jobType} onChange={(v) => set('jobType', v)} />
+              </label>
+              {[
+                ['岗位名称', 'roleName', 'text', '例如：产品行销经理'],
+                ['城市', 'city', 'text', '北京 / 上海 / 深圳'],
+                ['链接', 'link', 'text', 'JD 或官网岗位页'],
+                ['开放日期', 'openingDate', 'date', ''],
+                ['截止日期', 'deadline', 'date', ''],
+                ['投递日期', 'submittedAt', 'date', ''],
+                ['所用简历', 'resumeUsed', 'text', '例如：中文简历 v3'],
+                ['投递链接', 'applyUrl', 'text', '投递入口 URL'],
+                ['备注', 'remark', 'textarea', ''],
+              ].map(([label, fieldKey, type, ph]) => (
+                <label key={fieldKey} className="block text-xs">
+                  <span className="text-ink-500">{label}</span>
+                  {type === 'textarea' ? (
+                    <textarea
+                      className="mt-1 w-full rounded-xl border border-line px-3 py-2 text-sm outline-none transition-all duration-150 focus:ring-2 focus:ring-brand/25 min-h-[64px] hover:border-stone-300"
+                      value={form[fieldKey]}
+                      onChange={(e) => set(fieldKey, e.target.value)}
+                    />
+                  ) : (
+                    <input
+                      type={type}
+                      placeholder={ph || ''}
+                      className="mt-1 w-full rounded-xl border border-line px-3 py-2 text-sm outline-none transition-all duration-150 focus:ring-2 focus:ring-brand/25 hover:border-stone-300"
+                      value={form[fieldKey]}
+                      onChange={(e) => set(fieldKey, e.target.value)}
+                    />
+                  )}
+                </label>
+              ))}
+              <label className="block text-xs">
+                <span className="text-ink-500">进展</span>
+                <select
+                  className="mt-1 w-full rounded-xl border border-line px-3 py-2 text-sm outline-none transition-all duration-150 focus:ring-2 focus:ring-brand/25 hover:border-stone-300"
+                  value={form.progress}
+                  onChange={(e) => set('progress', e.target.value)}
+                >
+                  {ADD_JOB_PROGRESS_OPTIONS.map((p) => (
+                    <option key={p} value={p}>{p}</option>
+                  ))}
+                </select>
+              </label>
+              <div className="flex gap-2 pt-2 pb-4">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="flex-1 rounded-xl border border-line py-2 text-sm font-medium text-ink-700 transition-all duration-150 hover:bg-stone-50 hover:border-stone-300 active:scale-[0.99]"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 rounded-xl bg-ink-900 py-2 text-sm font-medium text-white shadow-sm transition-all duration-150 hover:bg-black/90 hover:shadow-md active:scale-[0.99]"
+                >
+                  保存
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      );
+    }
+
+    function JobListModal({ open, title, apps, onClose, children }) {
+      if (!open) return null;
+      return (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <button type="button" className="absolute inset-0 bg-ink-900/40 backdrop-blur-[1px]" aria-label="关闭" onClick={onClose} />
+          <div className="relative w-full max-w-3xl max-h-[85vh] rounded-2xl border border-line bg-white shadow-soft flex flex-col">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-line">
+              <div>
+                <p className="text-sm font-semibold text-ink-900">{title}</p>
+                <p className="text-[11px] text-ink-500 mt-0.5">共 {apps.length} 条 · 点击卡片查看详情</p>
+              </div>
+              <button type="button" onClick={onClose} className="rounded-lg p-2 text-ink-500 hover:bg-stone-100 text-xl leading-none">×</button>
+            </div>
+            <div className="overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">{children}</div>
+          </div>
+        </div>
+      );
+    }
+
+    function AgendaListModal({ open, title, events, onClose, onOpenJob }) {
+      if (!open) return null;
+      return (
+        <div className="fixed inset-0 z-[62] flex items-center justify-center p-4">
+          <button type="button" className="absolute inset-0 bg-ink-900/45 backdrop-blur-[1px]" aria-label="关闭" onClick={onClose} />
+          <div className="relative w-full max-w-lg max-h-[80vh] rounded-2xl border border-line bg-white shadow-soft flex flex-col">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-line">
+              <div>
+                <p className="text-sm font-semibold text-ink-900">{title}</p>
+                <p className="text-[11px] text-ink-500 mt-0.5">共 {events.length} 条 · 点击跳转岗位详情</p>
+              </div>
+              <button type="button" onClick={onClose} className="rounded-lg p-2 text-ink-500 hover:bg-stone-100 text-xl leading-none">×</button>
+            </div>
+            <div className="overflow-y-auto p-3 space-y-2">
+              {events.length === 0 && <p className="text-sm text-ink-500 text-center py-10">暂无安排</p>}
+              {events.map((ev) => (
+                <button
+                  key={ev.id}
+                  type="button"
+                  disabled={!ev.appId}
+                  onClick={() => ev.appId && onOpenJob(ev.appId)}
+                  className={`w-full text-left rounded-xl border border-line bg-canvas px-3 py-2 hover:bg-white transition ${
+                    ev.appId ? '' : 'opacity-60 cursor-not-allowed'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    <span className={`mt-1 inline-block h-2 w-2 shrink-0 rounded-full ${eventKindColor(ev.kind)}`} />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-ink-900">{ev.title}</p>
+                      <p className="text-[11px] text-ink-500 mt-0.5">
+                        {ev.date} {ev.time ? `· ${ev.time}` : ''} · {ev.kind} · {ev.company}
+                      </p>
+                      {ev.note ? <p className="text-xs text-ink-700 mt-1 leading-relaxed">{ev.note}</p> : null}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function InterviewCalendarView({ events, onOpenJob }) {
+      const [cursor, setCursor] = useState({ y: 2026, m: 3 });
+      const [selected, setSelected] = useState('2026-04-21');
+
+      const byDay = useMemo(() => {
+        const m = {};
+        events.forEach((e) => {
+          if (!e.date) return;
+          if (!m[e.date]) m[e.date] = [];
+          m[e.date].push(e);
+        });
+        return m;
+      }, [events]);
+
+      const cells = useMemo(() => {
+        const y = cursor.y;
+        const month = cursor.m;
+        const first = new Date(y, month, 1);
+        const pad = first.getDay();
+        const dim = new Date(y, month + 1, 0).getDate();
+        const arr = [];
+        for (let i = 0; i < pad; i++) arr.push(null);
+        for (let d = 1; d <= dim; d++) arr.push(d);
+        while (arr.length % 7 !== 0) arr.push(null);
+        while (arr.length < 42) arr.push(null);
+        return arr;
+      }, [cursor.y, cursor.m]);
+
+      const toYmd = (d) => {
+        if (!d) return '';
+        const mm = String(cursor.m + 1).padStart(2, '0');
+        const dd = String(d).padStart(2, '0');
+        return `${cursor.y}-${mm}-${dd}`;
+      };
+
+      const weekLabels = ['日', '一', '二', '三', '四', '五', '六'];
+      const monthLabel = `${cursor.y}年${cursor.m + 1}月`;
+
+      const shift = (delta) => {
+        setCursor((c) => {
+          const d = new Date(c.y, c.m + delta, 1);
+          return { y: d.getFullYear(), m: d.getMonth() };
+        });
+      };
+
+      const dayEvents = selected ? byDay[selected] || [] : [];
+
+      return (
+        <div className="rounded-2xl border border-line/90 bg-white p-4 shadow-card transition-shadow duration-200 hover:shadow-cardHover">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand ring-1 ring-brand/12 shadow-sm">
+                <IconCalendar className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-ink-900">面试提醒日历</p>
+                <p className="text-[11px] text-ink-500 mt-0.5">笔试 / 面试 / HR / Offer 截止 · 点击日期查看安排</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => shift(-1)}
+                className="rounded-lg border border-line bg-white px-2 py-1 text-xs shadow-sm transition-all duration-150 hover:bg-stone-50 hover:border-stone-300 hover:shadow active:scale-[0.98]"
+              >
+                上月
+              </button>
+              <p className="text-xs font-semibold text-ink-900 min-w-[96px] text-center tabular-nums">{monthLabel}</p>
+              <button
+                type="button"
+                onClick={() => shift(1)}
+                className="rounded-lg border border-line bg-white px-2 py-1 text-xs shadow-sm transition-all duration-150 hover:bg-stone-50 hover:border-stone-300 hover:shadow active:scale-[0.98]"
+              >
+                下月
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-7 gap-1 text-center text-[11px] text-ink-500">
+            {weekLabels.map((w) => (
+              <div key={w} className="py-1 font-semibold">
+                {w}
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-1 grid grid-cols-7 gap-1">
+            {cells.map((d, idx) => {
+              const ymd = toYmd(d);
+              const list = d ? byDay[ymd] || [] : [];
+              const isSel = d && ymd === selected;
+              const isToday = d && ymd === todayYmd();
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  disabled={!d}
+                  onClick={() => d && setSelected(ymd)}
+                  className={`relative h-14 rounded-xl border text-left px-1.5 py-1 transition ${
+                    !d ? 'border-transparent cursor-default' : 'border-line hover:bg-stone-50'
+                  } ${isSel ? 'ring-2 ring-brand/30 bg-brand-soft/40' : ''} ${isToday ? 'border-brand/40' : ''}`}
+                >
+                  {d ? (
+                    <>
+                      <p className={`text-xs font-semibold ${isToday ? 'text-brand' : 'text-ink-900'}`}>{d}</p>
+                      <div className="mt-1 flex flex-wrap gap-0.5">
+                        {Array.from(new Set(list.map((e) => e.kind)))
+                          .slice(0, 3)
+                          .map((k) => (
+                            <span key={k} className={`h-1.5 w-1.5 rounded-full ${eventKindColor(k)}`} />
+                          ))}
+                      </div>
+                    </>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-4 rounded-2xl border border-line bg-canvas p-3">
+            <p className="text-xs font-semibold text-ink-900">{selected ? `${selected} 的安排` : '请选择日期'}</p>
+            <div className="mt-2 space-y-2">
+              {dayEvents.length === 0 && <p className="text-xs text-ink-500">当天暂无提醒</p>}
+              {dayEvents.map((ev) => (
+                <button
+                  key={ev.id}
+                  type="button"
+                  disabled={!ev.appId}
+                  onClick={() => ev.appId && onOpenJob(ev.appId)}
+                  className={`w-full text-left rounded-xl border border-line bg-white px-3 py-2 hover:bg-stone-50 ${ev.appId ? '' : 'opacity-70'}`}
+                >
+                  <p className="text-xs font-semibold text-ink-900">
+                    {ev.kind} · {ev.company}
+                  </p>
+                  <p className="text-[11px] text-ink-500 mt-0.5">
+                    {ev.time ? `${ev.time} · ` : ''}
+                    {ev.title}
+                  </p>
+                  {ev.note ? <p className="text-[11px] text-ink-600 mt-1">{ev.note}</p> : null}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap gap-2 text-[10px] text-ink-600">
+            {['笔试', '一面', '二面', 'HR面', 'Offer截止', '跟进'].map((k) => (
+              <span key={k} className="inline-flex items-center gap-1 rounded-full bg-stone-50 px-2 py-1 ring-1 ring-line">
+                <span className={`h-1.5 w-1.5 rounded-full ${eventKindColor(k)}`} />
+                {k}
+              </span>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    function OfferCompareModal({ open, onClose, offers, selectedIds, toggle, compareRows }) {
+      if (!open) return null;
+      const selected = offers.filter((o) => selectedIds.includes(o.id));
+      return (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-ink-900/35 backdrop-blur-[2px]" onClick={onClose} />
+          <div className="relative w-full max-w-3xl rounded-2xl border border-line bg-white shadow-soft max-h-[90vh] flex flex-col">
+            <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-line">
+              <div>
+                <h2 className="text-base font-semibold text-ink-900">Offer 对比作战板</h2>
+              </div>
+              <button type="button" onClick={onClose} className="rounded-lg p-2 text-ink-500 hover:bg-stone-100 text-xl leading-none">×</button>
+            </div>
+            <div className="px-5 py-3 overflow-y-auto flex-1 space-y-4">
+              <p className="text-[11px] text-ink-500">勾选要对比的 Offer（至少 2 个）</p>
+              <div className="flex flex-wrap gap-2">
+                {offers.map((o) => (
+                  <label key={o.id} className="inline-flex items-center gap-2 rounded-full border border-line bg-canvas px-3 py-1.5 text-xs cursor-pointer hover:bg-stone-50">
+                    <input type="checkbox" checked={selectedIds.includes(o.id)} onChange={() => toggle(o.id)} className="rounded border-stone-300 text-brand focus:ring-brand" />
+                    <span className="font-medium text-ink-900">{o.company}</span>
+                  </label>
+                ))}
+              </div>
+              {selected.length < 2 && <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2">请至少选择 2 个 Offer 以启用并排对比。</p>}
+              {selected.length >= 2 && (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {selected.map((o) => (
+                    <div key={o.id} className="rounded-2xl border border-line bg-gradient-to-b from-white to-canvas p-4 shadow-sm">
+                      <p className="text-sm font-semibold text-ink-900">{o.company}</p>
+                      <p className="text-[11px] text-ink-500 mt-0.5">{o.role}</p>
+                      <dl className="mt-3 space-y-2 text-xs">
+                        <div className="flex justify-between gap-2 border-b border-line/80 pb-2">
+                          <dt className="text-ink-500">Base</dt>
+                          <dd className="font-medium text-ink-900 text-right">{o.offerMeta?.base || '—'}</dd>
+                        </div>
+                        <div className="flex justify-between gap-2 border-b border-line/80 pb-2">
+                          <dt className="text-ink-500">城市</dt>
+                          <dd className="font-medium text-ink-900">{o.offerMeta?.city || o.city}</dd>
+                        </div>
+                        <div className="flex justify-between gap-2 border-b border-line/80 pb-2">
+                          <dt className="text-ink-500">岗位方向</dt>
+                          <dd className="font-medium text-ink-900 text-right">{o.offerMeta?.direction || '—'}</dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-ink-500">成长性</dt>
+                          <dd>
+                            <span className="rounded-full bg-violet-50 text-violet-800 px-2 py-0.5 text-[11px] font-semibold ring-1 ring-violet-100">{o.offerMeta?.growth || '—'}</span>
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {selected.length >= 2 && (
+                <div className="rounded-2xl border border-brand/20 bg-brand-soft/40 p-4 text-xs text-ink-800 leading-relaxed">
+                  <p className="font-semibold text-ink-900 mb-1">Copilot 小结</p>
+                  <p>{compareRows.summary}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function buildCopilotInsights(apps) {
+      const active = apps.filter((a) => !['rejected', 'pending'].includes(a.stage));
+      const followToday = active
+        .map((a) => ({ a, du: daysUntil(a.deadline) }))
+        .sort((x, y) => (x.du ?? 999) - (y.du ?? 999))
+        .slice(0, 4)
+        .map(({ a }) => ({
+          appId: a.id,
+          company: a.company,
+          text: a.nextAction || '补充下一步动作，避免空转',
+        }));
+
+      const deadlineSoon = apps
+        .filter((a) => {
+          const d = daysUntil(a.deadline);
+          return d !== null && d >= 0 && d <= 7 && a.stage !== 'rejected';
+        })
+        .sort((a, b) => daysUntil(a.deadline) - daysUntil(b.deadline))
+        .map((a) => {
+          const d = daysUntil(a.deadline);
+          return {
+            appId: a.id,
+            company: a.company,
+            text: `剩余 ${d} 天 · ${a.progressTag} · 截止 ${a.deadline || '未填'}`,
+          };
+        });
+
+      const topPriority = [...apps]
+        .filter((a) => a.stage !== 'rejected' && a.stage !== 'pending')
+        .sort((a, b) => {
+          const pr = { 高: 0, 中: 1, 低: 2 };
+          const da = daysUntil(a.deadline) ?? 999;
+          const db = daysUntil(b.deadline) ?? 999;
+          if ((pr[a.priority] ?? 2) !== (pr[b.priority] ?? 2)) return (pr[a.priority] ?? 2) - (pr[b.priority] ?? 2);
+          return da - db;
+        })
+        .slice(0, 4)
+        .map((a) => ({
+          appId: a.id,
+          company: a.company,
+          text: `优先级 ${a.priority} · ${STAGE_LABELS[a.stage]} · ${a.progressTag}`,
+        }));
+
+      const risks = [];
+      apps.forEach((a) => {
+        const u = urgencyLabel(daysUntil(a.deadline));
+        if (a.stage !== 'rejected' && (u === 'critical' || u === 'overdue')) {
+          risks.push({
+            appId: a.id,
+            company: a.company,
+            text: `${u === 'overdue' ? '已逾期' : '3 日内截止'}：建议立刻确认材料/面试安排。`,
+          });
+        }
+      });
+      apps
+        .filter((a) => a.stage === 'interview' && a.progressTag === '泡池')
+        .forEach((a) => {
+          risks.push({
+            appId: a.id,
+            company: a.company,
+            text: '泡池状态：建议设定每周一次轻跟进，避免心态消耗。',
+          });
+        });
+
+      return { followToday, deadlineSoon, topPriority, risks };
+    }
+
+    function compareSummary(selected) {
+      if (selected.length < 2) return { summary: '' };
+      const growthOrder = { 高: 3, 中高: 2, 中: 1, 低: 0 };
+      const bestGrowth = selected.reduce((m, o) => {
+        const g = growthOrder[o.offerMeta?.growth] ?? 0;
+        return g > m.score ? { score: g, name: o.company } : m;
+      }, { score: -1, name: '' });
+      return {
+        summary: `从「成长性」看，${bestGrowth.name || '—'}更占优；但最终还要把城市生活成本、团队方向与转正概率一起放进决策。建议把不可妥协项写成 3 条，再对照卡片逐项划勾。`,
+      };
+    }
+
+    function App() {
+      const [apps, setApps] = useState(() => INITIAL_APPS.map((a) => normalizeJob(a)));
+      const [selectedId, setSelectedId] = useState(null);
+      const [search, setSearch] = useState('');
+      const [stageFilter, setStageFilter] = useState('all');
+      const [urgencyFilter, setUrgencyFilter] = useState('all');
+      const [dragId, setDragId] = useState(null);
+      const [compareOpen, setCompareOpen] = useState(false);
+      const [compareIds, setCompareIds] = useState(['j6', 'j8']);
+      const [jobFormOpen, setJobFormOpen] = useState(false);
+      const [jobFormMode, setJobFormMode] = useState('add');
+      const [editingId, setEditingId] = useState(null);
+      const [listModal, setListModal] = useState(null);
+      const [manualEvents, setManualEvents] = useState(() => [...INITIAL_MANUAL_EVENTS]);
+      const [mainTab, setMainTab] = useState('board');
+      const [agendaModal, setAgendaModal] = useState(null);
+
+      const updateApp = useCallback((id, fn) => {
+        setApps((prev) =>
+          prev.map((a) => {
+            if (a.id !== id) return a;
+            const next = normalizeJob(fn(a));
+            return withProgressTimelineSync(a, next);
+          }),
+        );
+      }, []);
+
+      const selected = useMemo(() => apps.find((a) => a.id === selectedId) || null, [apps, selectedId]);
+
+      const selectedJobReminders = useMemo(
+        () => (selectedId ? manualEvents.filter((e) => e.appId === selectedId) : []),
+        [manualEvents, selectedId],
+      );
+
+      const deleteReminderById = useCallback((eventId) => {
+        setManualEvents((prev) => prev.filter((e) => e.id !== eventId));
+      }, []);
+
+      const mergedCalendarEvents = useMemo(() => [...buildDeadlineCalendarEvents(apps), ...manualEvents], [apps, manualEvents]);
+
+      const agendaStats = useMemo(() => {
+        const t0 = todayYmd();
+        const t7 = addDaysYmd(7);
+        const merged = mergedCalendarEvents;
+        const todayTodos = merged.filter((e) => e.date === t0 && e.kind === '跟进');
+        const todayInterviews = merged.filter((e) => e.date === t0 && ['笔试', '一面', '二面', 'HR面'].includes(e.kind));
+        const weekReminders = merged.filter((e) => e.date && e.date >= t0 && e.date <= t7);
+        return { todayTodos, todayInterviews, weekReminders };
+      }, [mergedCalendarEvents]);
+
+      const jobFormDefaults = useMemo(() => {
+        if (jobFormMode === 'edit' && editingId) {
+          const a = apps.find((x) => x.id === editingId);
+          return a ? appToForm(a) : EMPTY_ADD_FORM;
+        }
+        return EMPTY_ADD_FORM;
+      }, [jobFormMode, editingId, apps]);
+
+      const insights = useMemo(() => buildCopilotInsights(apps), [apps]);
+
+      const filtered = useMemo(() => {
+        return apps.filter((a) => {
+          if (search && !(`${a.company}${a.role}`.toLowerCase().includes(search.toLowerCase()))) return false;
+          if (stageFilter !== 'all' && a.stage !== stageFilter) return false;
+          const du = daysUntil(a.deadline);
+          const urg = urgencyLabel(du);
+          if (urgencyFilter === 'week' && !(du !== null && du >= 0 && du <= 7)) return false;
+          if (urgencyFilter === 'overdue' && urg !== 'overdue') return false;
+          if (urgencyFilter === 'none' && du !== null) return false;
+          return true;
+        });
+      }, [apps, search, stageFilter, urgencyFilter]);
+
+      const sortedForKanban = useMemo(() => {
+        const copy = [...filtered];
+        const pr = { 高: 0, 中: 1, 低: 2 };
+        copy.sort((a, b) => {
+          const da = daysUntil(a.deadline);
+          const db = daysUntil(b.deadline);
+          const sa = da === null ? 999 : da;
+          const sb = db === null ? 999 : db;
+          if (sa !== sb) return sa - sb;
+          return (pr[a.priority] ?? 2) - (pr[b.priority] ?? 2);
+        });
+        return copy;
+      }, [filtered]);
+
+      const dashboard = useMemo(() => {
+        const totalSubmitted = apps.filter((a) => a.stage !== 'pending').length;
+        const inProgress = apps.filter((a) => ['applied', 'writtenTest', 'interview'].includes(a.stage)).length;
+        const offers = apps.filter((a) => a.stage === 'offer').length;
+        const weekDue = apps.filter((a) => {
+          const d = daysUntil(a.deadline);
+          return d !== null && d >= 0 && d <= 7 && a.stage !== 'rejected';
+        }).length;
+
+        const applied = apps.filter((a) => a.funnelReached >= 1).length;
+        const testPlus = apps.filter((a) => a.funnelReached >= 2).length;
+        const intPlus = apps.filter((a) => a.funnelReached >= 3).length;
+        const offerF = apps.filter((a) => a.funnelReached >= 4).length;
+
+        return { totalSubmitted, inProgress, offers, weekDue, funnel: { applied, testPlus, intPlus, offers: offerF } };
+      }, [apps]);
+
+      const offerList = useMemo(() => apps.filter((a) => a.stage === 'offer'), [apps]);
+
+      const compareSelected = useMemo(() => offerList.filter((o) => compareIds.includes(o.id)), [offerList, compareIds]);
+
+      const compareRows = useMemo(() => compareSummary(compareSelected), [compareSelected]);
+
+      const toggleCompare = (id) => {
+        setCompareIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+      };
+
+      const onDragStart = (e, id) => {
+        setDragId(id);
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', id);
+      };
+
+      const onDragOver = (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+      };
+
+      const onDropColumn = (stage) => (e) => {
+        e.preventDefault();
+        const id = e.dataTransfer.getData('text/plain') || dragId;
+        if (!id) return;
+        setApps((prev) =>
+          prev.map((a) => {
+            if (a.id !== id) return a;
+            let progressTag = a.progressTag;
+            let funnelReached = a.funnelReached;
+            if (stage === 'pending') {
+              funnelReached = 0;
+              progressTag = '未投递';
+            } else if (stage === 'applied') {
+              funnelReached = Math.max(funnelReached, 1);
+              if (!['已投递', '简历挂', '泡池'].includes(progressTag)) progressTag = '已投递';
+            } else if (stage === 'writtenTest') {
+              funnelReached = Math.max(funnelReached, 2);
+              progressTag = '发笔试';
+            } else if (stage === 'interview') {
+              funnelReached = Math.max(funnelReached, 3);
+              if (progressTag === 'Offer' || progressTag === '简历挂') progressTag = '一面';
+            } else if (stage === 'offer') {
+              funnelReached = Math.max(funnelReached, 4);
+              progressTag = 'Offer';
+            } else if (stage === 'rejected') {
+              progressTag = progressTag.includes('挂') ? progressTag : '面挂';
+            }
+            const merged = normalizeJob({ ...a, stage, progressTag, funnelReached });
+            return withProgressTimelineSync(a, merged);
+          }),
+        );
+        setDragId(null);
+      };
+
+      const openDetail = (id) => setSelectedId(id);
+      const closeDetail = () => setSelectedId(null);
+
+      const navigateJobFromCopilot = (id) => {
+        setSelectedId(id);
+      };
+
+      const listModalApps = useMemo(() => {
+        if (!listModal) return [];
+        if (listModal === 'total') return apps.filter((a) => a.stage !== 'pending');
+        if (listModal === 'progress') return apps.filter((a) => ['applied', 'writtenTest', 'interview'].includes(a.stage));
+        if (listModal === 'offer') return apps.filter((a) => a.stage === 'offer');
+        if (listModal === 'week') {
+          return apps.filter((a) => {
+            const d = daysUntil(a.deadline);
+            return d !== null && d >= 0 && d <= 7 && a.stage !== 'rejected';
+          });
+        }
+        return [];
+      }, [apps, listModal]);
+
+      const listModalTitle =
+        listModal === 'total'
+          ? '总投递岗位'
+          : listModal === 'progress'
+            ? '进行中岗位'
+            : listModal === 'offer'
+              ? 'Offer 岗位'
+              : listModal === 'week'
+                ? '本周即将截止'
+                : '';
+
+      const handleJobFormSubmit = (form, mode) => {
+        const progressTag = String(form.progress || '').trim();
+        const stage = stageFromProgressTag(progressTag);
+        const funnelReached = funnelFromProgressTag(progressTag, stage);
+        const patch = {
+          company: form.company.trim(),
+          role: form.roleName.trim(),
+          jobType: form.jobType,
+          city: (form.city || '').trim() || '未填',
+          jobLink: (form.link || '').trim(),
+          openingDate: form.openingDate || '',
+          deadline: form.deadline || null,
+          submittedAt: form.submittedAt || '',
+          progressTag,
+          stage,
+          funnelReached,
+          priority: computePriorityFromDeadline(form.deadline || null),
+          resumeUsed: (form.resumeUsed || '').trim(),
+          applyUrl: (form.applyUrl || '').trim(),
+          notes: (form.remark || '').trim(),
+        };
+        if (mode === 'add') {
+          const id = `j-${Date.now()}`;
+          const timeline = [];
+          if (form.openingDate) {
+            timeline.unshift({
+              id: randomId('tl'),
+              date: form.openingDate,
+              text: '岗位开放（记录）',
+              status: '已完成',
+            });
+          }
+          if (form.submittedAt) {
+            timeline.push({
+              id: randomId('tl'),
+              date: form.submittedAt,
+              text: '投递完成',
+              status: '已完成',
+            });
+          }
+          const newApp = normalizeJob({
+            id,
+            ...patch,
+            nextAction: '补充下一步行动（来自新增岗位）',
+            debrief: '',
+            hrFeedback: '',
+            referrals: [],
+            timeline,
+            offerMeta:
+              stage === 'offer'
+                ? { base: '待填写', growth: '待评估', direction: `${form.jobType} / ${(form.roleName || '').trim()}`, city: (form.city || '').trim() || '—' }
+                : null,
+          });
+          setApps((prev) => [...prev, newApp]);
+          return;
+        }
+        if (!editingId) return;
+        setApps((prev) =>
+          prev.map((a) => {
+            if (a.id !== editingId) return a;
+            const nextOfferMeta =
+              stage === 'offer'
+                ? a.offerMeta || {
+                    base: '待填写',
+                    growth: '待评估',
+                    direction: `${form.jobType} / ${(form.roleName || '').trim()}`,
+                    city: (form.city || '').trim() || '—',
+                  }
+                : null;
+            const merged = normalizeJob({ ...a, ...patch, offerMeta: nextOfferMeta });
+            return withProgressTimelineSync(a, merged);
+          }),
+        );
+      };
+
+      const openAddJob = () => {
+        setJobFormMode('add');
+        setEditingId(null);
+        setJobFormOpen(true);
+      };
+
+      const openEditJob = (app) => {
+        setJobFormMode('edit');
+        setEditingId(app.id);
+        setJobFormOpen(true);
+      };
+
+      const deleteJob = (id) => {
+        if (!window.confirm('确认删除该岗位？删除后不可恢复。')) return;
+        setApps((prev) => prev.filter((a) => a.id !== id));
+        setManualEvents((prev) => prev.filter((e) => e.appId !== id));
+        setCompareIds((prev) => prev.filter((x) => x !== id));
+        if (selectedId === id) closeDetail();
+        if (editingId === id) {
+          setJobFormOpen(false);
+          setEditingId(null);
+        }
+      };
+
+      const addReminder = (payload) => {
+        const id = `ce-${Date.now()}`;
+        setManualEvents((prev) => [...prev, { ...payload, id, source: 'manual' }]);
+      };
+
+      return (
+        <div className="min-h-screen flex flex-col bg-canvas">
+          <div className="sticky top-0 z-40 shrink-0 border-b border-line bg-white/95 backdrop-blur-md shadow-[0_1px_0_rgba(15,23,42,0.06),0_8px_24px_-8px_rgba(15,23,42,0.08)]">
+            <header className="border-b border-line/70">
+              <div className="mx-auto flex max-w-[1600px] flex-col gap-2 px-4 py-3 lg:px-6">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-ink-900 text-white text-sm font-bold shadow-sm">求</div>
+                    <div className="min-w-0">
+                      <h1 className="text-sm font-semibold text-ink-900 truncate">求职申请管理看板</h1>
+                      <p className="text-[11px] text-ink-500 truncate">个人求职 Tracker · 进度 + Copilot + Offer 对比</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="hidden md:inline-flex rounded-xl border border-line bg-canvas p-0.5 shadow-sm">
+                      <button
+                        type="button"
+                        onClick={() => setMainTab('board')}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-150 ${
+                          mainTab === 'board'
+                            ? 'bg-white text-ink-900 shadow-sm ring-1 ring-black/[0.04]'
+                            : 'text-ink-500 hover:text-ink-800 hover:bg-white/70'
+                        }`}
+                      >
+                        <IconBriefcase className="w-3.5 h-3.5 opacity-80" />
+                        看板
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMainTab('calendar')}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-150 ${
+                          mainTab === 'calendar'
+                            ? 'bg-white text-ink-900 shadow-sm ring-1 ring-black/[0.04]'
+                            : 'text-ink-500 hover:text-ink-800 hover:bg-white/70'
+                        }`}
+                      >
+                        <IconCalendar className={`w-3.5 h-3.5 ${mainTab === 'calendar' ? 'text-brand' : 'text-ink-500'}`} />
+                        面试日历
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openAddJob}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-ink-900 px-3 py-2 text-xs font-semibold text-white shadow-sm transition-all duration-150 hover:bg-black/90 hover:shadow-md active:scale-[0.98]"
+                    >
+                      <IconPlus className="w-3.5 h-3.5 opacity-95" />
+                      新增岗位
+                    </button>
+                    <div className="hidden sm:flex items-center pl-1">
+                      <span className="tabular-nums text-[11px] font-medium text-ink-400">
+                        {new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex md:hidden gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMainTab('board')}
+                    className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-all duration-150 active:scale-[0.99] ${
+                      mainTab === 'board' ? 'border-ink-900 bg-ink-900 text-white shadow-md' : 'border-line bg-white text-ink-700 hover:border-stone-300 hover:shadow-sm'
+                    }`}
+                  >
+                    <IconBriefcase className={`w-3.5 h-3.5 ${mainTab === 'board' ? 'text-white' : 'text-ink-500'}`} />
+                    看板
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMainTab('calendar')}
+                    className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-all duration-150 active:scale-[0.99] ${
+                      mainTab === 'calendar' ? 'border-ink-900 bg-ink-900 text-white shadow-md' : 'border-line bg-white text-ink-700 hover:border-stone-300 hover:shadow-sm'
+                    }`}
+                  >
+                    <IconCalendar className={`w-3.5 h-3.5 ${mainTab === 'calendar' ? 'text-white' : 'text-brand'}`} />
+                    面试日历
+                  </button>
+                </div>
+              </div>
+            </header>
+          </div>
+
+          <div className="mx-auto w-full max-w-[1600px] flex-1 flex min-h-0 flex-col lg:flex-row">
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col border-line lg:border-r overflow-y-auto overflow-x-hidden">
+              {mainTab === 'board' ? (
+                <>
+                  <div className="shrink-0 space-y-6 p-4 lg:p-6 bg-canvas border-b border-line">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <p className="text-xs text-ink-500">概览看长期节奏；今日行动看当下要处理的事项</p>
+                      <button
+                        type="button"
+                        onClick={openAddJob}
+                        className="sm:hidden inline-flex items-center justify-center gap-1.5 rounded-xl border border-line bg-white px-3 py-2 text-xs font-semibold text-ink-900 shadow-sm transition-all duration-150 hover:bg-stone-50 hover:border-stone-300 hover:shadow-md active:scale-[0.98]"
+                      >
+                        <IconPlus className="w-4 h-4" />
+                        新增岗位
+                      </button>
+                    </div>
+
+                    <div className="flex flex-col gap-6 xl:flex-row xl:items-stretch">
+                      <div className="flex min-w-0 flex-1 flex-col gap-4">
+                        <div className="flex min-h-[5.25rem] flex-col justify-center rounded-2xl border border-line/90 bg-white/90 px-4 py-3 shadow-sm">
+                          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-400">Overview</p>
+                          <h2 className="text-base font-bold text-ink-900 mt-0.5">求职概览</h2>
+                          <p className="text-[11px] text-ink-500 mt-0.5 leading-snug">战略指标 · 投递漏斗与阶段分布</p>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+                          <button
+                            type="button"
+                            onClick={() => setListModal('total')}
+                            className="group text-left rounded-2xl border border-line bg-white p-4 shadow-card transition-all duration-200 hover:shadow-cardHover hover:border-stone-300 hover:bg-stone-50/80 hover:-translate-y-0.5 active:scale-[0.99] active:translate-y-0"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-[11px] font-medium text-ink-500">总投递</p>
+                              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-stone-50 text-ink-600 ring-1 ring-line transition-colors group-hover:bg-stone-100 group-hover:ring-stone-200">
+                                <IconBriefcase className="w-4 h-4" />
+                              </span>
+                            </div>
+                            <p className="mt-2 text-2xl font-bold text-ink-900 tabular-nums">{dashboard.totalSubmitted}</p>
+                            <p className="mt-1 text-[11px] text-ink-500">不含「待投递」意向池 · 点击查看</p>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setListModal('progress')}
+                            className="group text-left rounded-2xl border border-line bg-white p-4 shadow-card transition-all duration-200 hover:shadow-cardHover hover:border-violet-200/60 hover:bg-violet-50/25 hover:-translate-y-0.5 active:scale-[0.99] active:translate-y-0"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-[11px] font-medium text-ink-500">进行中岗位</p>
+                              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-50 text-violet-700 ring-1 ring-violet-100 transition-colors group-hover:bg-violet-100/80">
+                                <IconPulse className="w-4 h-4" />
+                              </span>
+                            </div>
+                            <p className="mt-2 text-2xl font-bold text-ink-900 tabular-nums">{dashboard.inProgress}</p>
+                            <p className="mt-1 text-[11px] text-ink-500">已投递 / 笔试 / 面试中 · 点击查看</p>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setListModal('offer')}
+                            className="group text-left rounded-2xl border border-line bg-white p-4 shadow-card transition-all duration-200 hover:shadow-cardHover hover:border-emerald-200/80 hover:bg-emerald-50/30 hover:-translate-y-0.5 active:scale-[0.99] active:translate-y-0"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-[11px] font-medium text-ink-500">Offer 数</p>
+                              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 ring-1 ring-emerald-100 transition-colors group-hover:bg-emerald-100/70">
+                                <IconTrophy className="w-4 h-4" />
+                              </span>
+                            </div>
+                            <p className="mt-2 text-2xl font-bold text-emerald-700 tabular-nums">{dashboard.offers}</p>
+                            <p className="mt-1 text-[11px] text-ink-500">进入决策窗口 · 点击查看</p>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setListModal('week')}
+                            className="group text-left rounded-2xl border border-line bg-white p-4 shadow-card transition-all duration-200 hover:shadow-cardHover hover:border-amber-200/90 hover:bg-amber-50/40 hover:-translate-y-0.5 active:scale-[0.99] active:translate-y-0"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-[11px] font-medium text-ink-500">本周即将截止</p>
+                              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 text-amber-700 ring-1 ring-amber-100 transition-colors group-hover:bg-amber-100/70">
+                                <IconAlert className="w-4 h-4" />
+                              </span>
+                            </div>
+                            <p className="mt-2 text-2xl font-bold text-amber-700 tabular-nums">{dashboard.weekDue}</p>
+                            <p className="mt-1 text-[11px] text-ink-500">7 日内需动作 · 点击查看</p>
+                          </button>
+                        </div>
+                        <FunnelBar counts={dashboard.funnel} />
+                      </div>
+
+                      <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-brand/20 bg-gradient-to-br from-white via-brand-soft/35 to-brand-soft/55 shadow-md ring-1 ring-brand/15 xl:sticky xl:top-28 xl:w-[min(100%,320px)] xl:max-w-[320px] xl:self-stretch">
+                        <div className="flex min-h-[5.25rem] shrink-0 items-center justify-between gap-3 border-b border-brand/15 bg-white/50 px-4 py-3 backdrop-blur-[1px]">
+                          <div className="min-w-0">
+                            <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-brand/90">Action Center</p>
+                            <h2 className="text-base font-bold text-ink-900">今日行动</h2>
+                            <p className="text-[11px] text-ink-600 mt-0.5 leading-snug">待办、面试与本周提醒</p>
+                          </div>
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/90 text-brand shadow-sm ring-1 ring-brand/15">
+                            <IconBell className="w-[18px] h-[18px]" />
+                          </span>
+                        </div>
+                        <div className="flex min-h-0 flex-1 flex-row gap-3 overflow-x-auto p-4 xl:flex-col xl:overflow-visible">
+                          <button
+                            type="button"
+                            onClick={() => setAgendaModal({ title: '今日待办', events: agendaStats.todayTodos })}
+                            className="group min-w-[148px] flex-1 text-left rounded-xl border border-amber-200/80 bg-amber-50/40 px-3 py-3 shadow-sm transition-all duration-150 hover:border-amber-300 hover:shadow-md hover:-translate-y-0.5 active:scale-[0.99] xl:min-w-0 xl:w-full"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-amber-700 ring-1 ring-amber-100">
+                                <IconCheckSquare className="w-4 h-4" />
+                              </span>
+                              <span className="text-lg font-bold tabular-nums text-ink-900">{agendaStats.todayTodos.length}</span>
+                            </div>
+                            <p className="mt-2 text-xs font-semibold text-ink-800">今日待办</p>
+                            <p className="mt-0.5 text-[10px] text-ink-500">跟进类 · 点击查看</p>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAgendaModal({ title: '今日面试', events: agendaStats.todayInterviews })}
+                            className="group min-w-[148px] flex-1 text-left rounded-xl border border-violet-200/90 bg-violet-50/50 px-3 py-3 shadow-sm transition-all duration-150 hover:border-violet-300 hover:shadow-md hover:-translate-y-0.5 active:scale-[0.99] xl:min-w-0 xl:w-full"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-violet-700 ring-1 ring-violet-100">
+                                <IconClock className="w-4 h-4" />
+                              </span>
+                              <span className="text-lg font-bold tabular-nums text-violet-800">{agendaStats.todayInterviews.length}</span>
+                            </div>
+                            <p className="mt-2 text-xs font-semibold text-ink-800">今日面试</p>
+                            <p className="mt-0.5 text-[10px] text-ink-500">笔试 / 各轮面试 · 点击查看</p>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAgendaModal({ title: '本周提醒', events: agendaStats.weekReminders })}
+                            className="group min-w-[148px] flex-1 text-left rounded-xl border border-sky-200/90 bg-sky-50/50 px-3 py-3 shadow-sm transition-all duration-150 hover:border-sky-300 hover:shadow-md hover:-translate-y-0.5 active:scale-[0.99] xl:min-w-0 xl:w-full"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-sky-700 ring-1 ring-sky-100">
+                                <IconAlert className="w-4 h-4" />
+                              </span>
+                              <span className="text-lg font-bold tabular-nums text-brand">{agendaStats.weekReminders.length}</span>
+                            </div>
+                            <p className="mt-2 text-xs font-semibold text-ink-800">本周提醒</p>
+                            <p className="mt-0.5 text-[10px] text-ink-500">含截止与日程 · 点击查看</p>
+                          </button>
+                        </div>
+                      </aside>
+                    </div>
+                  </div>
+
+                  <div className="shrink-0 p-4 lg:px-6 lg:pb-2 space-y-3 border-b border-line bg-canvas">
+                    <div className="flex flex-col xl:flex-row gap-3 xl:items-center">
+                      <div className="relative flex-1">
+                        <input
+                          className="w-full rounded-xl border border-line bg-white pl-9 pr-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-brand/25"
+                          placeholder="搜索公司或岗位…"
+                          value={search}
+                          onChange={(e) => setSearch(e.target.value)}
+                        />
+                        <span className="pointer-events-none absolute left-3 top-2.5 text-ink-400 text-sm">⌕</span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <select
+                          className="rounded-xl border border-line bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-brand/25"
+                          value={stageFilter}
+                          onChange={(e) => setStageFilter(e.target.value)}
+                        >
+                          <option value="all">全部阶段</option>
+                          {COLUMNS.map((c) => (
+                            <option key={c.id} value={c.id}>{c.label}</option>
+                          ))}
+                        </select>
+                        <select
+                          className="rounded-xl border border-line bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-brand/25"
+                          value={urgencyFilter}
+                          onChange={(e) => setUrgencyFilter(e.target.value)}
+                        >
+                          <option value="all">全部截止节奏</option>
+                          <option value="week">7 日内截止</option>
+                          <option value="overdue">已逾期</option>
+                          <option value="none">未设置截止</option>
+                        </select>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-ink-500">看板按「截止临近度 + 优先级」自动排序，拖拽即可调整阶段。</p>
+                  </div>
+
+                  <div className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden p-4 lg:p-6 bg-canvas">
+                    <div className="flex h-full gap-3 min-w-min pb-2">
+                      {COLUMNS.map((col) => (
+                        <div
+                          key={col.id}
+                          className="flex w-[252px] shrink-0 flex-col rounded-2xl border border-line bg-white/70 backdrop-blur-[2px] shadow-sm"
+                          onDragOver={onDragOver}
+                          onDrop={onDropColumn(col.id)}
+                        >
+                          <div className="border-b border-line px-3 py-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-xs font-semibold text-ink-900">{col.label}</p>
+                              <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-ink-600 ring-1 ring-line">
+                                {sortedForKanban.filter((a) => a.stage === col.id).length}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-[10px] text-ink-500 leading-snug">{col.hint}</p>
+                          </div>
+                          <div className="flex-1 space-y-2 overflow-y-auto p-2 min-h-[240px]">
+                            {sortedForKanban
+                              .filter((a) => a.stage === col.id)
+                              .map((a) => (
+                                <KanbanCard key={a.id} app={a} active={selectedId === a.id} onSelect={openDetail} onDragStart={onDragStart} />
+                              ))}
+                            {sortedForKanban.filter((a) => a.stage === col.id).length === 0 && (
+                              <p className="py-8 text-center text-[11px] text-ink-400">拖拽卡片到此处</p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="flex-1 min-h-0 overflow-y-auto p-4 lg:p-6 bg-canvas">
+                  <InterviewCalendarView
+                    events={mergedCalendarEvents}
+                    onOpenJob={(id) => {
+                      openDetail(id);
+                      setMainTab('board');
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            <aside className="flex w-full shrink-0 flex-col self-stretch border-t border-line bg-canvas p-3 min-h-0 max-h-[min(520px,52vh)] lg:max-h-[calc(100dvh-7.5rem)] lg:w-[400px] lg:shrink-0 lg:border-t-0 lg:border-l lg:bg-canvas lg:p-4 lg:pt-3">
+              <CopilotPanel
+                insights={insights}
+                onOpenCompare={() => setCompareOpen(true)}
+                onNavigateJob={navigateJobFromCopilot}
+              />
+            </aside>
+          </div>
+
+          <JobDetailDrawer
+            app={selected}
+            open={Boolean(selected)}
+            onClose={closeDetail}
+            onChange={updateApp}
+            onEdit={openEditJob}
+            onDelete={deleteJob}
+            onAddReminder={addReminder}
+            jobReminders={selectedJobReminders}
+            onDeleteReminder={deleteReminderById}
+          />
+          <JobFormModal
+            open={jobFormOpen}
+            mode={jobFormMode}
+            resetKey={jobFormMode === 'edit' ? editingId || 'edit' : 'add'}
+            defaultValues={jobFormDefaults}
+            onClose={() => {
+              setJobFormOpen(false);
+              setEditingId(null);
+            }}
+            onSubmit={handleJobFormSubmit}
+          />
+          <AgendaListModal
+            open={Boolean(agendaModal)}
+            title={agendaModal?.title || ''}
+            events={agendaModal?.events || []}
+            onClose={() => setAgendaModal(null)}
+            onOpenJob={(id) => {
+              setAgendaModal(null);
+              openDetail(id);
+            }}
+          />
+          <JobListModal open={Boolean(listModal)} title={listModalTitle} apps={listModalApps} onClose={() => setListModal(null)}>
+            {listModalApps.length === 0 && <p className="text-sm text-ink-500 col-span-full text-center py-10">暂无岗位</p>}
+            {listModalApps.map((a) => (
+              <KanbanCard
+                key={a.id}
+                app={a}
+                active={selectedId === a.id}
+                onSelect={(id) => {
+                  setListModal(null);
+                  openDetail(id);
+                }}
+                onDragStart={onDragStart}
+                draggable={false}
+              />
+            ))}
+          </JobListModal>
+
+          <OfferCompareModal
+            open={compareOpen}
+            onClose={() => setCompareOpen(false)}
+            offers={offerList}
+            selectedIds={compareIds}
+            toggle={toggleCompare}
+            compareRows={compareRows}
+          />
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
